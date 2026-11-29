@@ -454,9 +454,10 @@ def ring_node_array(problem):
 def spd_active_set(args, problem, rng):
     """The active set of the ``spd`` check, as a boolean mask over the nodes.
 
-    ``--active-set``:
+    ``--active-set``, with the default ``rings-all`` for pinned rings (BNK's fixed
+    set, the free set of arms B and C of the wall plan) and ``first-guess`` otherwise:
 
-    - ``first-guess`` (default): every node of the first guess within 1e-3 of a
+    - ``first-guess``: every node of the first guess within 1e-3 of a
       bound, plus a random tenth of the rest, so that the set is not only the
       rings and the saturated regions;
     - ``rings-half``: a random half of each ring (seed 7 of the check's generator);
@@ -473,6 +474,8 @@ def spd_active_set(args, problem, rng):
     top = DirichletBC(Q1, 0.0, "top").nodes
     rings = np.sort(np.concatenate([bottom, top]))
     choice = args.active_set
+    if choice is None:
+        choice = "rings-all" if args.wall_treatment == "pinned" else "first-guess"
     active = np.zeros(n, dtype=bool)
     if choice == "first-guess":
         m0 = np.array(problem.Tic.dat.data_ro, dtype=float)
@@ -584,10 +587,11 @@ def check_spd(args, results):
     exact_inverse = (args.riesz_pc == "inactive"
                      or (args.prior_wall_bc == "dirichlet"
                          and args.wall_treatment == "pinned"))
-    results.update(wall_settings=problem.wall_settings, active_set=args.active_set,
-                   exact_inverse_arm=exact_inverse)
+    results.update(wall_settings=problem.wall_settings, exact_inverse_arm=exact_inverse)
 
     active = spd_active_set(args, problem, rng)
+    results["active_set"] = args.active_set or ("rings-all" if args.wall_treatment
+                                                == "pinned" else "first-guess")
     free = np.flatnonzero(~active).astype(PETSc.IntType)
     act = np.flatnonzero(active)
     say(f"free set: {free.size} of {n} nodes ({n - free.size} active); preconditioner "
@@ -1610,8 +1614,9 @@ class SolveCounter:
     A KSP pre-solve and post-solve hook on each solver. A solve whose
     preconditioning matrix has a new PETSc object state (``PetscObjectStateGet``)
     since the last solve of that KSP triggers a new numeric LU factorisation in
-    ``PCSetUp``; a solve with the same state reuses the factors. The time between
-    the two hooks is the time of the whole solve, factorisation included.
+    ``PCSetUp``; a solve with the same state reuses the factors. ``KSPSolve`` sets
+    the KSP up, factorisation included, before it calls the pre-solve hook, so the
+    time between the two hooks is the substitution and the Krylov work only.
 
     The hooks only read state, so the solves are unchanged.
     """
@@ -1648,41 +1653,52 @@ class SolveCounter:
         return hook
 
 
-def factorisation_cost(ksp, repeats=2):
+def factorisation_cost(ksp, repeats=3):
     """Time and memory of one LU factorisation and one solve with the operator of ``ksp``.
 
-    A new KSP with MUMPS LU on the same assembled matrix: the time of ``setUp``
-    (symbolic plus numeric factorisation) and of one ``solve`` (forward and backward
-    substitution, ``MatSolve``), each the smallest of ``repeats`` runs. The MUMPS
-    statistics of the new factor: ``INFOG(29)`` the entries in the factors
-    (negative: millions), ``INFOG(18)`` and ``INFOG(19)`` the memory in MB allocated
-    for the factorisation on the largest process and summed over the processes.
+    A new KSP with MUMPS LU on the same assembled matrix. Timed, each the smallest
+    of ``repeats`` runs: the first ``setUp`` (symbolic analysis plus numeric
+    factorisation); a numeric factorisation alone, forced by a new matrix state with
+    the same nonzero pattern (``MatAssemblyEnd`` increases the state, and ``PCSetUp``
+    then reuses the symbolic analysis), which is what each solve of the forward model
+    and of the sweeps pays when its matrix changed; and one ``solve`` (forward and
+    backward substitution, ``MatSolve``). The MUMPS statistics of the factor:
+    ``INFOG(29)`` the entries in the factors (negative: millions), ``INFOG(18)`` and
+    ``INFOG(19)`` the memory in MB allocated for the factorisation on the largest
+    process and summed over the processes.
+
+    The matrix of the solver gets a new state, so its own solver factorises again at
+    its next solve; the profile stages are timed before this function runs.
     """
     A, P = ksp.getOperators()
-    out = {"size": int(P.getSize()[0]), "factor_time": None, "solve_time": None}
-    best_factor, best_solve = float("inf"), float("inf")
+    out = {"size": int(P.getSize()[0])}
+    new = PETSc.KSP().create(comm=ksp.getComm())
+    new.setOperators(A, P)
+    new.setType("preonly")
+    pc = new.getPC()
+    pc.setType("lu")
+    pc.setFactorSolverType("mumps")
+    t0 = time.perf_counter()
+    new.setUp()
+    out["first_setup_time"] = time.perf_counter() - t0
+    numeric, solve = float("inf"), float("inf")
+    b, x = P.createVecs()
+    b.setRandom()
     for _ in range(repeats):
-        new = PETSc.KSP().create(comm=ksp.getComm())
-        new.setOperators(A, P)
-        new.setType("preonly")
-        pc = new.getPC()
-        pc.setType("lu")
-        pc.setFactorSolverType("mumps")
+        P.assemble()
         t0 = time.perf_counter()
         new.setUp()
-        best_factor = min(best_factor, time.perf_counter() - t0)
-        b, x = P.createVecs()
-        b.setRandom()
+        numeric = min(numeric, time.perf_counter() - t0)
         t0 = time.perf_counter()
         new.solve(b, x)
-        best_solve = min(best_solve, time.perf_counter() - t0)
-        F = pc.getFactorMatrix()
-        entries = int(F.getMumpsInfog(29))
-        out.update(factor_entries=entries if entries >= 0 else -entries * 10 ** 6,
-                   mumps_memory_mb_max=int(F.getMumpsInfog(18)),
-                   mumps_memory_mb_sum=int(F.getMumpsInfog(19)))
-        new.destroy()
-    out.update(factor_time=best_factor, solve_time=best_solve)
+        solve = min(solve, time.perf_counter() - t0)
+    F = pc.getFactorMatrix()
+    entries = int(F.getMumpsInfog(29))
+    out.update(factor_time=numeric, solve_time=solve,
+               factor_entries=entries if entries >= 0 else -entries * 10 ** 6,
+               mumps_memory_mb_max=int(F.getMumpsInfog(18)),
+               mumps_memory_mb_sum=int(F.getMumpsInfog(19)))
+    new.destroy()
     return out
 
 
@@ -1704,9 +1720,10 @@ def check_profile(args, results):
        timed apart (``factorisation_cost``).
 
     The factorisation share of a stage is then the sum over the solvers of
-    (factorisations x time of one factorisation) over the wall time of the stage,
-    the substitution share the same with the solves, and the rest of the stage is
-    assembly, the tape and Python. Fails only if a number is not finite.
+    (factorisations x time of one numeric factorisation) over the wall time of the
+    stage. The time between the solve hooks is the substitution (the factorisation
+    runs before the pre-solve hook). The rest of the stage is assembly, the tape and
+    Python. Fails only if a number is not finite.
     """
     from gauss_newton import GaussNewtonOperator
     problem, count = build_gn_problem(args)
@@ -1739,17 +1756,17 @@ def check_profile(args, results):
     for k, (h, ksp) in enumerate(sorted(solvers.items(), key=lambda kv: -costs[kv[0]]["size"])):
         names[h] = f"solver{k}"
         c = costs[h]
-        say(f"  solver{k}: size {c['size']}, prefix {ksp.getOptionsPrefix()}, one "
-            f"factorisation {c['factor_time']:.3f} s, one solve {c['solve_time']:.4f} s, "
+        say(f"  solver{k}: size {c['size']}, prefix {ksp.getOptionsPrefix()}, first "
+            f"set-up {c['first_setup_time']:.3f} s, one numeric factorisation "
+            f"{c['factor_time']:.3f} s, one solve {c['solve_time']:.4f} s, "
             f"factor entries {c['factor_entries']:.4e}, MUMPS memory "
             f"{c['mumps_memory_mb_max']} MB")
     results["solvers"] = {names[h]: {**costs[h], "prefix": solvers[h].getOptionsPrefix()}
                           for h in solvers}
     for name, st in stages.items():
         lu = sum(st["factorisations"][h] * costs[h]["factor_time"] for h in solvers)
-        subst = sum(max(st["solves"][h] - st["factorisations"][h], 0)
-                    * costs[h]["solve_time"] for h in solvers)
-        inside = sum(st["solve_time"].values())
+        subst = sum(st["solve_time"].values())
+        inside = lu + subst
         entry = {"wall": st["wall"], "lu_estimate": lu, "lu_share": lu / st["wall"],
                  "substitution_estimate": subst,
                  "substitution_share": subst / st["wall"],
@@ -1760,10 +1777,10 @@ def check_profile(args, results):
                                 for h in solvers}}
         results[name] = entry
         ok &= bool(np.isfinite(entry["lu_share"]))
-        say(f"  {name}: wall {st['wall']:.2f} s; inside linear solves {inside:.2f} s "
-            f"({100 * entry['inside_share']:.1f} %); estimated factorisation {lu:.2f} s "
-            f"({100 * entry['lu_share']:.1f} %), substitution {subst:.2f} s "
-            f"({100 * entry['substitution_share']:.1f} %)")
+        say(f"  {name}: wall {st['wall']:.2f} s; estimated factorisation {lu:.2f} s "
+            f"({100 * entry['lu_share']:.1f} %), substitution (measured between the "
+            f"hooks) {subst:.2f} s ({100 * entry['substitution_share']:.1f} %), linear "
+            f"solves together {100 * entry['inside_share']:.1f} %")
         for h in solvers:
             if st["solves"][h]:
                 say(f"      {names[h]}: {st['solves'][h]} solves, "
@@ -1814,9 +1831,10 @@ def main(argv=None):
                         help="ring values in the first guess, as compare.py")
     parser.add_argument("--riesz-pc", default="schur", choices=("schur", "inactive"),
                         help="preconditioner on the inactive set, as compare.py")
-    parser.add_argument("--active-set", default="first-guess",
+    parser.add_argument("--active-set", default=None,
                         help="spd: first-guess, rings-half, rings-all or "
-                             "rings-file:<record>")
+                             "rings-file:<record>; default rings-all with pinned rings, "
+                             "first-guess otherwise")
     parser.add_argument("--zero-rings", action="store_true",
                         help="hvp --fd: a direction that is zero on the rings")
     parser.add_argument("--step-control", default=None, metavar="PATH",
