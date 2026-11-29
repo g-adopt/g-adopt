@@ -13,6 +13,9 @@
 #     submit.sh gn-curv     <code dir>   (Gauss-Newton curvature job, see below)
 #     submit.sh gn-smoke    <code dir>   (only if P-GN uses the switch, see below)
 #     RADIUS=<r> submit.sh gn <code dir> (P-GN, see below)
+#     submit.sh walls-gate  <code dir>   (gate of the wall test, see below)
+#     submit.sh walls-test  <code dir>   (the wall test, four jobs, see below)
+#     ARM=<arm> HESSIAN=<h> submit.sh walls-run <code dir> (rerun, see below)
 #
 # The plan, the costs and the decision rule are in NOTES/team/cylindrical-newton/PLAN.md
 # of the reunion worktree. Every phase waits for a person to read the results of the
@@ -76,6 +79,37 @@
 #                HESSIAN    gn (default) or gn-then-full (only if Sia asks)
 #                KRYLOV_EW  1 for the Eisenstat-Walker tolerance, else 1e-2
 #
+# The wall phases (NOTES/team/cylindrical-walls/PLAN.md sections 4.2, 5 and 6, with
+# the changes of "Revision 2 check" in REVIEW-PLAN.md). Treatment (c) pins the ring
+# nodes with equal bounds and puts a Dirichlet condition into the metric
+# (--wall-treatment pinned --prior-wall-bc dirichlet). Arm F2 keeps the rings free and
+# preconditions with the exact inverse of the metric on BNK's inactive set
+# (--wall-treatment free --riesz-pc inactive). Steps in walls_steps.sh.
+#   "walls-gate"  one serial job on work, 48 GB, 3 h: the default path against the
+#                 parent code copy code-gn-f52bd1b0, checks.py gn G13 G3 and spd with
+#                 (c), spd with F2, and the (c) smokes with the pinning and C7
+#                 checks, all at 2 steps on the state of gn-gate. A person reads it.
+#   "walls-test"  refuses to submit unless the gate files hold "pass": true. Four
+#                 highmem jobs, 16 ranks, 120 GB, into cylindrical-walls/test/:
+#                   W-N      Newton with (c) to budget work 28, cap 20, radius 0.7908
+#                   W-GN     one GN iteration with (c), cap 20, radius 50.6
+#                   W-GN-F2  the same GN iteration with F2 in place of (c). It runs
+#                            because the ring report of step 0b gave Delta_reg = 4.6e-2
+#                            at ROL's control, above the threshold 1.3e-3
+#                   D        checks.py gn-curvature with (c), Delta_ring and the
+#                            curvature at ROL's control (walls_steps.sh diag)
+#                 highmem runs two jobs of one user at a time; the others wait.
+#   "walls-run"   the rerun of one arm (section 6), budget and cap from the
+#                 environment: ARM=c or ARM=f2, HESSIAN=gn or HESSIAN=full, CAP and
+#                 BUDGET (P-GN-c: cap 20 with budget 350, or cap 40 with budget 330
+#                 by the cap rule of step_test.py; P-Newton-c: cap 40, budget 350).
+#                 F2 may replace (c) in a rerun only for an arm that has a 125-step F2
+#                 test record of the same outcome class (REVIEW-PLAN R6): the phase
+#                 refuses ARM=f2 unless that record exists (test/gn-f2.json for
+#                 HESSIAN=gn, test/newton-f2.json for HESSIAN=full). The wall plan has
+#                 no 125-step F2 Newton test, so ARM=f2 HESSIAN=full needs Sia first.
+#                 The class itself is read by a person from step_test.py.
+#
 # The resources of the runs are environment variables with the values of the plan,
 # so that the timing phase can change them without an edit:
 #   RANKS (16), PARTITION (highmem), MEM (120G), WALL (96:00:00), BUDGET (400).
@@ -99,6 +133,9 @@ RANKS=${RANKS:-16}
 PARTITION=${PARTITION:-highmem}
 MEM=${MEM:-120G}
 WALL=${WALL:-96:00:00}
+# The rerun of the wall plan needs a budget of its own (350 or 330), so walls-run
+# refuses the default.
+BUDGET_GIVEN=${BUDGET:-}
 BUDGET=${BUDGET:-400}
 RUNS=$BASE/runs-P-b$BUDGET-n$RANKS
 mkdir -p "$BASE"
@@ -257,9 +294,79 @@ gn)
         --initial-radius "$RADIUS" "${KRYLOV[@]}" --output "$RUNS/tao-gn.json")
     echo "P-GN ($HESSIAN, radius $RADIUS, ${KRYLOV[*]:-rtol 1e-2}): $j"
     ;;
+walls-gate)
+    G=$BASE/cylindrical-walls/gate
+    mkdir -p "$G"
+    if [ ! -f "$BASE/gn-gate/run-t2/reference.json" ]; then
+        echo "no 2-step reference state in $BASE/gn-gate/run-t2" >&2
+        exit 1
+    fi
+    j=$(sbatch --parsable --job-name=cyl-walls-gate --partition=work --ntasks=1 \
+        --mem=48G --time=03:00:00 "$JOB" "$CODE" "$G" walls_steps.sh gate "$BASE" \
+        "$BASE/code-gn-f52bd1b0")
+    echo "wall gate: $j (output in $G)"
+    ;;
+walls-test)
+    G=$BASE/cylindrical-walls/gate
+    for f in gate-pass.json gate-gn-c.json gate-spd-c.json gate-spd-f2.json; do
+        if ! grep -q '"pass": true' "$G/$f" 2>/dev/null; then
+            echo "the wall gate has not passed ($G/$f); submit and read walls-gate first" >&2
+            exit 1
+        fi
+    done
+    T=$BASE/cylindrical-walls/test
+    mkdir -p "$T"
+    test=(--partition=highmem --ntasks=16 --mem=120G)
+    common=(--rundir "$REF" --timesteps $STEPS --delta-t $DT --optimiser tao-bnls-riesz
+            --riesz regularisation --bnk-shift zero --save-control)
+    c=(--wall-treatment pinned --prior-wall-bc dirichlet)
+    f2=(--wall-treatment free --riesz-pc inactive)
+    n=$(sbatch --parsable --job-name=cyl-walls-newton "${test[@]}" --time=13:00:00 \
+        "$JOB" "$CODE" "$T" compare.py "${common[@]}" "${c[@]}" --hessian full \
+        --initial-radius 0.7908 --krylov-max-it 20 --work-budget 28 \
+        --output "$T/newton-c.json")
+    g=$(sbatch --parsable --job-name=cyl-walls-gn "${test[@]}" --time=10:00:00 \
+        "$JOB" "$CODE" "$T" compare.py "${common[@]}" "${c[@]}" --hessian gn \
+        --initial-radius 50.6 --krylov-max-it 20 --max-it 1 --output "$T/gn-c.json")
+    d=$(sbatch --parsable --job-name=cyl-walls-diag "${test[@]}" --time=04:30:00 \
+        "$JOB" "$CODE" "$T" walls_steps.sh diag "$BASE")
+    f=$(sbatch --parsable --job-name=cyl-walls-gn-f2 "${test[@]}" --time=10:00:00 \
+        "$JOB" "$CODE" "$T" compare.py "${common[@]}" "${f2[@]}" --hessian gn \
+        --initial-radius 50.6 --krylov-max-it 20 --max-it 1 --output "$T/gn-f2.json")
+    echo "wall test: W-N $n, W-GN $g, D $d, W-GN-F2 $f (output in $T)"
+    ;;
+walls-run)
+    : "${ARM:?set ARM to c or f2}"
+    : "${HESSIAN:?set HESSIAN to gn or full}"
+    : "${CAP:?set CAP to the Krylov cap of the plan}"
+    : "${BUDGET_GIVEN:?set BUDGET (350, or 330 for P-GN-c at cap 40)}"
+    T=$BASE/cylindrical-walls/test
+    case $ARM in
+    c)  walls=(--wall-treatment pinned --prior-wall-bc dirichlet) ;;
+    f2) record=$T/$([ "$HESSIAN" = gn ] && echo gn-f2.json || echo newton-f2.json)
+        if [ ! -f "$record" ]; then
+            echo "F2 replaces (c) only after a 125-step F2 test of this arm; $record" \
+                 "does not exist, so Sia decides" >&2
+            exit 1
+        fi
+        walls=(--wall-treatment free --riesz-pc inactive) ;;
+    *)  echo "ARM must be c or f2" >&2; exit 2 ;;
+    esac
+    case $HESSIAN in
+    gn)   radius=50.6; extra=(--krylov-rtol 1e-2) ;;
+    full) radius=0.7908; extra=() ;;
+    *)    echo "HESSIAN must be gn or full" >&2; exit 2 ;;
+    esac
+    RUNS=$BASE/cylindrical-walls/runs-$ARM-n$RANKS
+    j=$(submit_run cyl-walls-$HESSIAN-$ARM --optimiser tao-bnls-riesz --bnk-shift zero \
+        --riesz regularisation "${walls[@]}" --hessian "$HESSIAN" \
+        --initial-radius "$radius" --krylov-max-it "$CAP" "${extra[@]}" \
+        --output "$RUNS/tao-$HESSIAN-$ARM.json")
+    echo "rerun $HESSIAN with $ARM (cap $CAP, budget $BUDGET): $j"
+    ;;
 *)
     echo "unknown phase $PHASE (gates, timing, runs, rolA, radius, metric, hessian20," \
-         "gn-gate, gn-curv, gn-smoke or gn)" >&2
+         "gn-gate, gn-curv, gn-smoke, gn, walls-gate, walls-test or walls-run)" >&2
     exit 2
     ;;
 esac
