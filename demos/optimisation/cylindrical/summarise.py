@@ -66,6 +66,24 @@ def load(path):
         return json.load(f)
 
 
+def walls_line(name, record):
+    """One line with the ring setting and the first guess of a record.
+
+    The rule does not change with the rings (NOTES/team/cylindrical-walls/PLAN.md
+    section 6.4), but a run with pinned rings differs from P-ROL-L2 in its feasible
+    set and its first guess, and the verdict must say so. A record without the key
+    is a free-ring run with the first guess of inverse.py.
+    """
+    walls = (record.get("prior") or {}).get("wall_treatment")
+    if not walls:
+        return f"{name}: rings free, metric without condition, first guess of inverse.py"
+    return (f"{name}: rings {walls['bounds']}, metric condition {walls['operator_bc']}, "
+            f"preconditioner {walls.get('riesz_pc', 'schur')}, first guess "
+            f"{'with the ring values 1 and 0' if walls['first_guess_walls'] else 'of inverse.py'}"
+            f" (J at taping {record.get('taped_objective')}, J of the first gradient "
+            f"{record['gradients'][0]['J'] if record.get('gradients') else None})")
+
+
 def pooled_prices(records):
     """Forward-equivalent prices of a gradient and a product, from pooled medians.
 
@@ -272,6 +290,8 @@ def main_gn(args):
     records = {name: load(path) for name, path in paths.items()}
     check_gn_records(records)
     out = {}
+    for name, record in records.items():
+        print(walls_line(name, record))
 
     # The rule: prices pooled over the two records compared.
     gp, hp, gnp, medians = price_pair(records, ("P-ROL-L2", "P-GN"))
@@ -367,6 +387,8 @@ def main(argv=None):
         paths["P-ROL-A"] = args.rol_metric
     paths.update({f"extra:{p}": p for p in args.extra})
     records = {name: load(path) for name, path in paths.items()}
+    for name, record in records.items():
+        print(walls_line(name, record))
     gp, hp, medians = pooled_prices(list(records.values()))
     print(f"pooled medians: forward {medians['forward']:.1f} s, gradient "
           f"{medians['gradient']:.1f} s, product {medians['hessian'] or float('nan'):.1f} s; "

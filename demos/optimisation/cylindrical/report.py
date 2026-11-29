@@ -205,7 +205,10 @@ def main(argv=None):
     candidates = [level for level in sorted(args.levels) if level <= reached]
     w_star = candidates[-1] if candidates else None
 
-    print("## Verdicts (summarise.py, the rule)\n")
+    print("## Rings and first guess\n")
+    for name, record in records.items():
+        print(f"- {summarise.walls_line(name, record)}")
+    print("\n## Verdicts (summarise.py, the rule)\n")
     summary_argv = ["--reference", args.reference, "--newton", args.newton,
                     "--levels", *map(str, args.levels)]
     if args.rol_metric:
