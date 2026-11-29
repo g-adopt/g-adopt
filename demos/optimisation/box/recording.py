@@ -598,6 +598,15 @@ class KrylovRecorder:
             # b . d, before BNK negates d into the step direction.
             "rhs_dot_sol": float(rhs.dot(x)),
             "cg_objective": self._cg_objective(ksp),
+            # b . d_k for every iterate that the monitor saw, the first (d_0 = 0)
+            # included, so that entry k belongs to iteration k. For a CG iterate the
+            # residual b - Q d_k is orthogonal to the Krylov space that holds d_k,
+            # so d_k^T Q d_k = b . d_k and the quadratic model of the solve is
+            # q(d_k) = 0.5 d_k^T Q d_k - b . d_k = -0.5 b . d_k. The list is the
+            # model fall per product. It is computed here from the stored copies,
+            # so nothing is added inside the Krylov iteration. An iterate cut back
+            # to the trust radius is not a CG iterate, and its entry is b . d only.
+            "rhs_dot_iterates": self._rhs_dot_iterates(rhs, current["d"]),
         })
         ritz = (lanczos_ritz_values(current["rz"], current["z"], current["d"], self.comm)
                 if current["z"] else np.array([]))
@@ -613,6 +622,11 @@ class KrylovRecorder:
         self.solves.append(record)
 
     # -- helpers -------------------------------------------------------------------
+
+    def _rhs_dot_iterates(self, rhs, iterates):
+        """``b . d_k`` for each stored local copy ``d_k`` of an iterate, global."""
+        b = rhs.getArray(readonly=True)
+        return [_global_dot(b, d, self.comm) for d in iterates]
 
     @staticmethod
     def _cg_objective(ksp):

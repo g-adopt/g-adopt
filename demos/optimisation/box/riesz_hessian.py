@@ -41,7 +41,17 @@ It supplies a separate preconditioning matrix, passed to ``TAOSolver`` through i
 ``Z^T A^{-1} Z``, with ``Z`` the injection of the inactive set, is symmetric and
 positive definite whenever ``A`` is, so it is a valid preconditioner for the reduced
 Hessian ``Z^T H Z``. It is not the inverse of ``Z^T A Z``; a preconditioner does not
-have to be.
+have to be. With ``I`` the inactive and ``A`` the active set it is the inverse of the
+Schur complement ``S = A_II - A_IA A_AA^{-1} A_AI``, while the metric of the reduced
+problem is ``A_II``.
+
+The option ``riesz_pc="inactive"`` of ``InnerProductMat`` replaces it by
+``(Z^T A Z)^{-1} = A_II^{-1}``, the exact inverse of the metric on the inactive set.
+``A_II`` is taken from the assembled metric with ``MatCreateSubMatrix`` on BNK's
+inactive index set and factorised by MUMPS once for each new active set. CG with this
+preconditioner is then Lanczos on the pencil ``(Z^T H Z, A_II)``, so a regularisation
+Hessian equal to ``A`` gives every Ritz value 1, whatever the active set. The default,
+``riesz_pc="schur"``, is the map above.
 
 The Newton types regularise an indefinite Hessian with ``MatShift`` (``bnk.c:414-421``
 at PETSc v3.25.0): before each Krylov solve with a positive perturbation ``pert``, BNK
@@ -67,7 +77,7 @@ work is ``createSubMatrix`` on ``ReducedFunctionalHessianMat`` in
 ``pyadjoint/optimization/tao_solver.py``.
 """
 
-from firedrake import Cofunction, Function, TestFunction, assemble
+from firedrake import Cofunction, Function, TestFunction, TrialFunction, assemble
 from petsc4py import PETSc
 
 from pyadjoint.optimization.tao_solver import PETScVecInterface
@@ -89,10 +99,21 @@ class InnerProductMat:
 
     """
 
-    def __init__(self, inner_product, control_space, comm):
+    def __init__(self, inner_product, control_space, comm, riesz_pc="schur"):
+        if riesz_pc not in ("schur", "inactive"):
+            raise ValueError(f"unknown riesz_pc {riesz_pc!r}")
+        if riesz_pc == "inactive" and getattr(inner_product, "bcs", None):
+            # The exact inverse on the inactive set is built from the metric with no
+            # condition; a Dirichlet operator is a different repair of the same
+            # mismatch and the two must not be mixed.
+            raise ValueError("riesz_pc='inactive' needs an inner product without "
+                             "boundary conditions")
         self.inner_product = inner_product
         self.control_space = control_space
         self.comm = comm
+        self.riesz_pc = riesz_pc
+        # The assembled metric, built on the first request of ``assembled_metric``.
+        self._assembled = None
         # One vector interface for the primal side and one for the dual side. Both
         # spaces have the same dof layout, so one interface serves for both; the two
         # names are kept apart only for readability at the call sites.
@@ -185,6 +206,21 @@ class InnerProductMat:
         primal = self.inner_product.riesz_map(dual)
         self.vec_interface.to_petsc(y, primal)
 
+    def assembled_metric(self):
+        """The metric ``A`` as an assembled AIJ matrix, built once.
+
+        Its rows and columns are numbered as the PETSc vectors of the control (the
+        global numbering of the dofs of the control space, owned rows contiguous on
+        each rank), which is the numbering of BNK's index sets, so a sub-matrix on
+        an inactive index set is ``A_II``.
+        """
+        if self._assembled is None:
+            V = self.control_space
+            self._assembled = assemble(
+                self.inner_product.form(TrialFunction(V), TestFunction(V)),
+                mat_type="aij").petscmat
+        return self._assembled
+
     def createSubMatrix(self, A, isrow, iscol, submat):
         """Return the sub-matrix on the inactive set as a Python ``Mat``.
 
@@ -218,6 +254,13 @@ class MaskedInnerProductMat:
     full control space: scatter the reduced vector into a full vector that is zero on
     the active set, apply the full operation, and scatter the result back.
 
+    With ``parent.riesz_pc == "inactive"`` the preconditioner of this context is
+    ``A_II^{-1}`` (see the module docstring): a MUMPS factorisation of the sub-matrix
+    of the assembled metric on the inactive set. It is built on the first
+    application after each change of the set, so that a context that never
+    preconditions (``MaskedShiftedHessianMat``) builds none, and it is kept while
+    BNK hands over the same set again.
+
     Args:
         parent: the ``InnerProductMat`` of the full space.
         iset: the index set of the inactive dofs.
@@ -230,6 +273,11 @@ class MaskedInnerProductMat:
         self.iset = None
         self.x_reduced = None
         self.scatter = None
+        # The factorised A_II of ``riesz_pc="inactive"``, the index set it belongs
+        # to, and the number of factorisations so far (for the checks).
+        self._inactive_ksp = None
+        self._inactive_iset = None
+        self.factorisations = 0
         self.reset(iset)
 
     def reset(self, iset):
@@ -292,9 +340,45 @@ class MaskedInnerProductMat:
         self.mult(A, x, y)
 
     def apply_riesz(self, x, y):
-        """``y = Z^T A^{-1} Z x`` on the inactive set."""
+        """The preconditioner on the inactive set.
+
+        ``y = Z^T A^{-1} Z x`` for ``riesz_pc="schur"``, ``y = A_II^{-1} x`` for
+        ``riesz_pc="inactive"``.
+        """
+        if self.parent.riesz_pc == "inactive":
+            self._inactive_solver().solve(x, y)
+            return
         self.parent.apply_riesz(self._expand(x), self.y_full)
         self._restrict(y)
+
+    def _inactive_solver(self):
+        """The direct solver of ``A_II`` for the present inactive set, built if needed.
+
+        ``A_II`` is the sub-matrix of the assembled metric on the inactive index
+        set. BNK creates a new index set object at each iteration, so the set is
+        compared by content (``ISEqual``, collective) with the one of the existing
+        factorisation, and the factorisation is kept when they agree. The solver
+        takes no options from the options database, so that no TAO or KSP option
+        can change it.
+        """
+        if self._inactive_ksp is not None and self.iset.equal(self._inactive_iset):
+            return self._inactive_ksp
+        if self._inactive_ksp is not None:
+            self._inactive_ksp.getOperators()[0].destroy()
+            self._inactive_ksp.destroy()
+            self._inactive_iset.destroy()
+        A_II = self.parent.assembled_metric().createSubMatrix(self.iset, self.iset)
+        ksp = PETSc.KSP().create(comm=self.parent.comm)
+        ksp.setOperators(A_II)
+        ksp.setType(PETSc.KSP.Type.PREONLY)
+        pc = ksp.getPC()
+        pc.setType(PETSc.PC.Type.LU)
+        pc.setFactorSolverType("mumps")
+        ksp.setUp()
+        self._inactive_ksp = ksp
+        self._inactive_iset = self.iset.duplicate()
+        self.factorisations += 1
+        return ksp
 
 
 class RieszPC:
@@ -329,7 +413,11 @@ class RieszPC:
         """Print what this preconditioner is, under ``-tao_view``."""
         if viewer is None or viewer.getType() != PETSc.Viewer.Type.ASCII:
             return
-        viewer.printfASCII("Riesz map of the control inner product\n")
+        _, P = pc.getOperators()
+        kind = getattr(getattr(P.getPythonContext(), "parent", None), "riesz_pc", "schur")
+        viewer.printfASCII("Riesz map of the control inner product"
+                           + (" (A_II^-1 on the inactive set)\n" if kind == "inactive"
+                              else "\n"))
 
 
 class ShiftedHessianMat:
@@ -498,5 +586,8 @@ def build_preconditioner_matrix(problem, comm=None):
     control_space = problem.Tic.function_space()
     if comm is None:
         comm = control_space.mesh().comm
-    context = InnerProductMat(problem.inner_product, control_space, comm)
+    # ``riesz_pc`` exists on the cylindrical problem only; every other problem keeps
+    # the default preconditioner.
+    context = InnerProductMat(problem.inner_product, control_space, comm,
+                              riesz_pc=getattr(problem, "riesz_pc", "schur"))
     return context.create_mat(), context
