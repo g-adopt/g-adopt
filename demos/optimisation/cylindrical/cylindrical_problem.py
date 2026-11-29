@@ -65,6 +65,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
 
+import numpy as np
 from mpi4py import MPI
 
 # ---------------------------------------------------------------------------------
@@ -129,7 +130,8 @@ class CylindricalProblem:
             final temperature on the tape, and its ``checkpoint`` holds the final
             temperature of the most recent forward replay.
         bounds: ``(lower, upper)`` Functions in the control space, 0 and 1, as in
-            ``inverse.inverse()``.
+            ``inverse.inverse()``. With pinned rings both bounds carry the ring
+            values on the ring nodes (bottom 1, top 0).
         inner_product: the ``InnerProduct`` of the control, the metric ``A`` or the
             L2 mass matrix.
         weights: the objective weights alpha, the coefficients c_d and c_s of the
@@ -143,9 +145,19 @@ class CylindricalProblem:
             projection into Q1. No Q1 control can have a smaller initial misfit.
         mesh: the extruded annulus mesh.
         rundir: the directory that holds the reference state.
-        wall_nodes: empty. The box recorder splits the active set by the two walls
-            of the box; this case has none to report, and the split is skipped.
-        taped_objective: the value of J when the tape was recorded.
+        wall_nodes: ``{"bottom": array, "top": array}``, the local indices of the
+            owned ring nodes, when the rings are pinned, set in the first guess or
+            the preconditioner is ``"inactive"``; empty otherwise, so that the
+            default record keeps its fields. With it the Krylov recorder lists the
+            ring nodes in BNK's active set per solve.
+        wall_settings: the ring settings for the record: ``bounds``,
+            ``operator_bc``, ``first_guess_walls``, ``riesz_pc`` and the global
+            counts ``wall_nodes_bottom`` and ``wall_nodes_top``.
+        riesz_pc: ``"schur"`` or ``"inactive"``, the preconditioner on BNK's
+            inactive set; ``riesz_hessian.InnerProductMat`` reads it.
+        taped_objective: the value of J when the tape was recorded. With pinned
+            rings or ring values in the first guess this is J of the free first
+            guess, because the first guess changes after taping.
     """
 
     reduced_functional: object
@@ -167,6 +179,8 @@ class CylindricalProblem:
     mesh: object = None
     rundir: Optional[Path] = None
     wall_nodes: dict = field(default_factory=dict)
+    wall_settings: dict = field(default_factory=dict)
+    riesz_pc: str = "schur"
     taped_objective: Optional[float] = None
 
     # -- the twin-experiment measures --------------------------------------------------
@@ -207,7 +221,11 @@ class CylindricalProblem:
         Returns:
             float
         """
-        return float(assemble((self.T.block_variable.checkpoint - self.Tobs) ** 2 * dx))
+        # ``saved_output`` is the checkpoint itself when it is a Function, and the
+        # restored Function when the checkpoint delegates to another block variable,
+        # which happens when the tape holds no time step (both misfit weights off):
+        # then T is a plain copy of T_0.
+        return float(assemble((self.T.block_variable.saved_output - self.Tobs) ** 2 * dx))
 
     def regularisation_terms(self, m=None):
         """The damping and the smoothing terms of the objective at ``m``, off the tape.
@@ -257,11 +275,14 @@ class CylindricalProblem:
             dict with ``initial_misfit``, ``control_error``, ``final_misfit``,
             ``relative_final_misfit``, ``damping_term`` and ``smoothing_term``.
             The velocity term is not here: it is the remainder of J and needs J,
-            which the recorder adds (``CylindricalRecorder``).
+            which the recorder adds (``CylindricalRecorder``). With ring nodes in
+            ``wall_nodes`` also ``wall_max_dev_bottom = max |m - 1|`` and
+            ``wall_max_dev_top = max |m|`` over the ring nodes, which are exactly
+            0.0 when the rings are pinned.
         """
         damping, smoothing = self.regularisation_terms(m)
         final = self.final_misfit()
-        return {
+        out = {
             "initial_misfit": self.initial_misfit(m),
             "control_error": float(self.control_error(m)),
             "final_misfit": final,
@@ -269,6 +290,31 @@ class CylindricalProblem:
             "damping_term": damping,
             "smoothing_term": smoothing,
         }
+        if self.wall_nodes:
+            out.update(self.wall_deviation(m))
+        return out
+
+    def wall_deviation(self, m=None):
+        """The largest distance of the ring values of ``m`` from 1 (bottom) and 0 (top).
+
+        Each rank looks at the ring nodes it owns, and the maximum is taken over
+        the ranks. A rank that owns no node of a ring contributes 0.0, the
+        smallest possible distance, because ``np.max`` of an empty array raises.
+
+        Args:
+            m: a Function in the control space; the tape value when None.
+
+        Returns:
+            dict with ``wall_max_dev_bottom`` and ``wall_max_dev_top``.
+        """
+        values = self._value(m).dat.data_ro
+        comm = self.Tic.function_space().mesh().comm
+        out = {}
+        for name, target in (("bottom", 1.0), ("top", 0.0)):
+            nodes = self.wall_nodes[name]
+            local = float(np.max(np.abs(values[nodes] - target))) if len(nodes) else 0.0
+            out[f"wall_max_dev_{name}"] = comm.allreduce(local, op=MPI.MAX)
+        return out
 
     def record(self):
         """The problem settings for the JSON record, as plain numbers."""
@@ -284,6 +330,9 @@ class CylindricalProblem:
             "taped_objective": self.taped_objective,
             "inner_product": self.inner_product.name,
             "rundir": str(self.rundir),
+            # The ring settings, only when one differs from the default, so that a
+            # default record keeps exactly the fields it had.
+            **({"wall_treatment": self.wall_settings} if self.wall_nodes else {}),
         }
 
 
@@ -362,7 +411,8 @@ def prepare_reference(rundir, timesteps, delta_t, make=False):
 def build_problem(rundir, timesteps=PRODUCTION_TIMESTEPS, delta_t=PRODUCTION_DELTA_T,
                   alpha_T=1.0, alpha_u=1e-1, alpha_d=1e-2, alpha_s=1e-1,
                   inner_product="regularisation", metric_alpha_d=None,
-                  metric_alpha_s=None, make_reference=False):
+                  metric_alpha_s=None, make_reference=False, wall_treatment="free",
+                  prior_wall_bc="none", initial_guess_walls=False, riesz_pc="schur"):
     """Tape the cylindrical forward model once and return the inverse problem.
 
     Args:
@@ -382,10 +432,57 @@ def build_problem(rundir, timesteps=PRODUCTION_TIMESTEPS, delta_t=PRODUCTION_DEL
             production weights 0.01 and 0.1 are used, because the metric needs a
             positive mass weight.
         make_reference: write the reference state first.
+        wall_treatment: ``"free"`` keeps the bounds [0, 1] on every node.
+            ``"pinned"`` gives the ring nodes equal lower and upper bounds at the
+            values of the temperature conditions of ``inverse.py`` (bottom ring
+            r = 1.22 at 1, top ring r = 2.22 at 0). BNK puts a variable with equal
+            bounds in its fixed set, so it never enters the Krylov system. The
+            first guess then carries the ring values as well. Nothing in the
+            forward model holds a ring node (the DQ2 temperature takes its
+            conditions weakly), so this is a change of the feasible set of J, not
+            of J.
+        prior_wall_bc: ``"none"`` builds the metric with no boundary condition (a
+            Neumann stiffness matrix). ``"dirichlet"`` puts a homogeneous Dirichlet
+            condition on both rings into the operator, see ``make_inner_product``.
+            Needs ``inner_product="regularisation"`` and
+            ``wall_treatment="pinned"``. With BNK's inactive set equal to the
+            interior, the preconditioner ``Z^T A_D^-1 Z`` is then exactly
+            ``A_II^-1``.
+        initial_guess_walls: set the ring nodes of the first guess to the ring
+            values, without pinning them.
+        riesz_pc: ``"schur"`` (default) preconditions BNK's Krylov solve with
+            ``Z^T A^-1 Z``, the inverse of the Schur complement of the active
+            block. ``"inactive"`` uses ``(Z^T A Z)^-1``, the exact inverse of the
+            metric on BNK's inactive set, factorised for every new active set
+            (``riesz_hessian.MaskedInnerProductMat``). Not together with
+            ``prior_wall_bc="dirichlet"``, so that the two repairs never mix in one
+            record.
 
     Returns:
         CylindricalProblem
     """
+    # The ring options are checked before anything is taped, because a tape at 125
+    # steps costs about a quarter of an hour.
+    if wall_treatment not in ("free", "pinned"):
+        raise ValueError(f"unknown wall_treatment {wall_treatment!r}")
+    if prior_wall_bc not in ("none", "dirichlet"):
+        raise ValueError(f"unknown prior_wall_bc {prior_wall_bc!r}")
+    if riesz_pc not in ("schur", "inactive"):
+        raise ValueError(f"unknown riesz_pc {riesz_pc!r}")
+    if prior_wall_bc == "dirichlet" and inner_product != "regularisation":
+        raise ValueError("prior_wall_bc='dirichlet' needs the 'regularisation' "
+                         "inner product")
+    if prior_wall_bc == "dirichlet" and wall_treatment != "pinned":
+        # The Dirichlet operator maps every ring entry of a dual vector to zero, so
+        # as a preconditioner it is singular on the ring nodes. That is harmless
+        # only when the ring nodes never enter the Krylov system, which is the case
+        # when they are pinned and BNK holds them in its fixed set.
+        raise ValueError("prior_wall_bc='dirichlet' needs wall_treatment='pinned': "
+                         "with free rings the Dirichlet operator is a singular "
+                         "preconditioner on the ring nodes")
+    if riesz_pc == "inactive" and prior_wall_bc == "dirichlet":
+        raise ValueError("riesz_pc='inactive' and prior_wall_bc='dirichlet' are two "
+                         "repairs of the same preconditioner; use one of them")
     rundir = prepare_reference(rundir, timesteps, delta_t, make=make_reference)
     import inverse as production  # tests/adjoint_2d_cylindrical/inverse.py
 
@@ -403,7 +500,6 @@ def build_problem(rundir, timesteps=PRODUCTION_TIMESTEPS, delta_t=PRODUCTION_DEL
     with stop_annotating():
         mesh = Tic.function_space().mesh()
         Q1 = Tic.function_space()
-        DQ = FunctionSpace(mesh, "DQ", 2)
         # The data, read again from the reference state. These are data, not tape
         # entries, so a second copy is harmless.
         with CheckpointFile("Checkpoint_State.h5", "r") as f:
@@ -437,9 +533,21 @@ def build_problem(rundir, timesteps=PRODUCTION_TIMESTEPS, delta_t=PRODUCTION_DEL
             # without a complaint.
             raise ValueError("the regularisation metric needs a positive mass weight "
                              f"and got metric_alpha_d={metric_alpha_d}")
+        # The rings. Built here, with annotation stopped, so that the tape is the
+        # same for every ring setting. The values are those of ``temp_bcs`` in
+        # inverse.py. Local indices below the number of owned nodes are owned by
+        # this rank; the rest are ghost copies of nodes that another rank owns.
+        ring_value_bcs = [DirichletBC(Q1, 1.0, "bottom"), DirichletBC(Q1, 0.0, "top")]
+        n_owned = Q1.nodes.owned.local_size
+        ring_nodes = {name: np.sort(bc.nodes[bc.nodes < n_owned])
+                      for name, bc in zip(("bottom", "top"), ring_value_bcs)}
+        operator_bcs = None
+        if prior_wall_bc == "dirichlet":
+            operator_bcs = [DirichletBC(Q1, 0.0, "bottom"), DirichletBC(Q1, 0.0, "top")]
+
         # The factor 2 makes the form the Hessian of c_d int m^2 + c_s int |grad m|^2.
         ip = make_inner_product(Q1, inner_product, c_d=2 * metric_c_d,
-                                c_s=2 * metric_c_s)
+                                c_s=2 * metric_c_s, bcs=operator_bcs)
 
         # The best initial misfit that a Q1 control can reach.
         best = Function(Q1).project(Tic_true)
@@ -448,6 +556,11 @@ def build_problem(rundir, timesteps=PRODUCTION_TIMESTEPS, delta_t=PRODUCTION_DEL
 
         T_lb = Function(Q1, name="Lower_bound_temperature").assign(0.0)
         T_ub = Function(Q1, name="Upper_bound_temperature").assign(1.0)
+        if wall_treatment == "pinned":
+            # Equal bounds on the ring nodes: BNK's fixed set.
+            for bc in ring_value_bcs:
+                bc.apply(T_lb)
+                bc.apply(T_ub)
 
     # The control with the metric as its Riesz map. ``Control`` stores the block
     # variable that ``Tic`` holds now. Nothing has written to ``Tic`` since
@@ -456,6 +569,22 @@ def build_problem(rundir, timesteps=PRODUCTION_TIMESTEPS, delta_t=PRODUCTION_DEL
     control = Control(Tic, riesz_map=ip.riesz_map)
     if control.block_variable is not rf_production.controls[0].block_variable:
         raise RuntimeError("the control no longer refers to the taped control")
+
+    guess_walls = wall_treatment == "pinned" or initial_guess_walls
+    if guess_walls:
+        # The ring values in the first guess. ``TAOSolver.solve`` starts from
+        # ``control.tape_value()``, the checkpoint taken at taping, and not from the
+        # data of ``Tic``, so the checkpoint is replaced as well
+        # (``Control.update``). Then ``Tic``, ``control.tape_value()`` and every
+        # check read one field. The tape itself stays in the state of the free
+        # first guess until the reduced functional is next evaluated, so a caller
+        # that takes a gradient or a product before any evaluation must first call
+        # ``rf(control.tape_value())``. ``taped_objective`` stays the J of the
+        # free first guess.
+        with stop_annotating():
+            for bc in ring_value_bcs:
+                bc.apply(Tic)
+        control.update(Tic)
 
     def collect_after_hessian(*args):
         """Collect garbage after each Hessian-vector product.
@@ -496,5 +625,13 @@ def build_problem(rundir, timesteps=PRODUCTION_TIMESTEPS, delta_t=PRODUCTION_DEL
         initial_misfit_floor=floor,
         mesh=mesh,
         rundir=rundir,
+        wall_nodes=(ring_nodes if (guess_walls or riesz_pc == "inactive") else {}),
+        wall_settings={"bounds": wall_treatment, "operator_bc": prior_wall_bc,
+                       "first_guess_walls": bool(guess_walls), "riesz_pc": riesz_pc,
+                       "wall_nodes_bottom": int(Q1.mesh().comm.allreduce(
+                           len(ring_nodes["bottom"]), op=MPI.SUM)),
+                       "wall_nodes_top": int(Q1.mesh().comm.allreduce(
+                           len(ring_nodes["top"]), op=MPI.SUM))},
+        riesz_pc=riesz_pc,
         taped_objective=float(produced["objective"]),
     )

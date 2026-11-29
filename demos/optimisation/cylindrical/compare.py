@@ -270,6 +270,28 @@ def parse_args(argv=None):
     # --hessian, --gn-switch-it, --gn-switch-gtol, --krylov-rtol, --krylov-ew and
     # --tr-norm, the same options as the box driver.
     add_gauss_newton_arguments(parser)
+    parser.add_argument("--wall-treatment", default="free", choices=("free", "pinned"),
+                        help="'pinned' gives the ring nodes (bottom r = 1.22, top "
+                             "r = 2.22) equal lower and upper bounds at the values of "
+                             "the temperature conditions (bottom 1, top 0), so BNK "
+                             "holds them in its fixed set; the first guess then "
+                             "carries the ring values too. 'free' keeps the bounds "
+                             "[0, 1] on every node, as g-adopt does")
+    parser.add_argument("--prior-wall-bc", default="none", choices=("none", "dirichlet"),
+                        help="'dirichlet' puts a homogeneous Dirichlet condition on "
+                             "both rings into the regularisation metric (Riesz map "
+                             "and preconditioner). Needs --riesz regularisation and "
+                             "--wall-treatment pinned, because with free rings the "
+                             "Dirichlet operator is a singular preconditioner")
+    parser.add_argument("--initial-guess-walls", action="store_true",
+                        help="set the ring nodes of the first guess to the ring "
+                             "values without pinning them")
+    parser.add_argument("--riesz-pc", default="schur", choices=("schur", "inactive"),
+                        help="preconditioner of BNK's Krylov solve on its inactive "
+                             "set: 'schur' applies Z^T A^-1 Z (the default), "
+                             "'inactive' the exact inverse (Z^T A Z)^-1 of the metric "
+                             "on the inactive set, factorised for each active set. "
+                             "Not together with --prior-wall-bc dirichlet")
     parser.add_argument("--output", default=None, help="JSON record")
     parser.add_argument("--save-control", action="store_true",
                         help="write the control of every iteration to <output stem>.control.h5 and the final control to <output stem>.h5")
@@ -410,11 +432,18 @@ def main(argv=None):
         args.rundir, timesteps=args.timesteps, delta_t=args.delta_t,
         alpha_T=args.alpha_T, alpha_u=args.alpha_u, alpha_d=args.alpha_d,
         alpha_s=args.alpha_s, inner_product=args.riesz,
-        make_reference=args.make_reference)
+        make_reference=args.make_reference, wall_treatment=args.wall_treatment,
+        prior_wall_bc=args.prior_wall_bc, initial_guess_walls=args.initial_guess_walls,
+        riesz_pc=args.riesz_pc)
     log(f"problem: {problem.timesteps} steps of {problem.delta_t}, "
         f"{problem.Tic.function_space().dim()} control dofs, inner product "
         f"{problem.inner_product.name}, J at taping {problem.taped_objective:.10e}, "
         f"initial control error {problem.control_error():.4e}")
+    walls = problem.wall_settings
+    log(f"rings: bounds {walls['bounds']}, operator condition {walls['operator_bc']}, "
+        f"ring values in the first guess {walls['first_guess_walls']}, preconditioner "
+        f"{walls['riesz_pc']}, ring nodes {walls['wall_nodes_bottom']} + "
+        f"{walls['wall_nodes_top']}")
 
     kwargs, settings = optimiser_settings(args, problem)
     record = {
@@ -429,6 +458,15 @@ def main(argv=None):
         **settings,
         **problem.record(),
     }
+    if problem.wall_nodes:
+        # The ring settings under the key that ``box/prior_campaign/check_pinned.py``
+        # reads, and a note that the first guess changed after taping, so that
+        # ``taped_objective`` is the J of the free first guess and not of the first
+        # point of this run. Only for a non-default ring setting, so that a default
+        # record keeps exactly the fields it had.
+        record["prior"] = {"wall_treatment": problem.wall_settings}
+        record["taped_objective_is_free_first_guess"] = bool(
+            problem.wall_settings["first_guess_walls"])
     kwargs.update(output=output, metadata=record)
 
     recorder = run(problem, args.optimiser, **kwargs)
