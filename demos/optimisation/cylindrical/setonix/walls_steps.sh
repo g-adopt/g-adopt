@@ -28,8 +28,9 @@
 #   2. checks.py gn --gn-parts G13 G3 at 2 steps with (c);
 #   3. checks.py spd with (c) (C4 and C5) and with F2 (C4);
 #   4. the (c) smokes at 2 steps (Newton 2 iterations at radius 0.79, GN 1 iteration at
-#      radius 50.6, cap 5) with the checks of check_pinned.py and C7 (step_test.py
-#      --validity-only).
+#      radius 50.6, cap 5) with the checks of check_pinned.py, and an F2 GN smoke
+#      (1 iteration, radius 50.6, cap 5); C7 and the recording errors of all three
+#      with step_test.py --validity-only.
 #
 # "diag" (job D, 16 ranks): checks.py gn-curvature at 125 steps with (c): the
 #   curvature along A_D^-1 g at the pinned first guess, J of ROL's control of
@@ -79,8 +80,13 @@ gate)
         --hessian gn --initial-radius 50.6 --max-it 1 --krylov-max-it 5 \
         --output "$PWD/smoke-gn-c.json"
     python3 "$B/check_pinned.py" "$PWD/smoke-newton-c.json" "$PWD/smoke-gn-c.json"
+    # The F2 smoke: the only TAO run with the exact inactive-set preconditioner in
+    # the image before the long F2 jobs. check_pinned.py does not apply (free rings).
+    srun -n 1 -c 1 python3 "$D/compare.py" "${t2[@]}" "${newton[@]}" "${F2[@]}" \
+        --hessian gn --initial-radius 50.6 --max-it 1 --krylov-max-it 5 \
+        --output "$PWD/smoke-gn-f2.json"
     python3 "$D/step_test.py" --validity-only --arm "$PWD/smoke-newton-c.json" \
-        --arm "$PWD/smoke-gn-c.json"
+        --arm "$PWD/smoke-gn-c.json" --arm "$PWD/smoke-gn-f2.json"
     # Reached only when every step above passed (set -e); submit.sh walls-test reads
     # this file together with the JSON files of steps 2 and 3.
     echo '{"pass": true}' > "$PWD/gate-pass.json"

@@ -87,11 +87,19 @@
 # (--wall-treatment free --riesz-pc inactive). Steps in walls_steps.sh.
 #   "walls-gate"  one serial job on work, 48 GB, 3 h: the default path against the
 #                 parent code copy code-gn-f52bd1b0, checks.py gn G13 G3 and spd with
-#                 (c), spd with F2, and the (c) smokes with the pinning and C7
-#                 checks, all at 2 steps on the state of gn-gate. A person reads it.
-#   "walls-test"  refuses to submit unless the gate files hold "pass": true. Four
-#                 highmem jobs, 16 ranks, 120 GB, into cylindrical-walls/test/:
-#                   W-N      Newton with (c) to budget work 28, cap 20, radius 0.7908
+#                 (c), spd with F2, the (c) smokes with the pinning and C7 checks
+#                 and an F2 smoke, all at 2 steps on the state of gn-gate. It
+#                 refuses to submit when the parent copy is missing. A person reads it.
+#   "walls-test"  refuses to submit unless the gate files hold a top-level "pass": true.
+#                 Four highmem jobs, 16 ranks, 120 GB,
+#                 into cylindrical-walls/test/:
+#                   W-N      Newton to budget work 28, cap 20, radius 0.7908, with the
+#                            arm WN_ARM=c (pinned rings, the default) or WN_ARM=f2
+#                            (free rings, exact inactive-set preconditioner), output
+#                            newton-$WN_ARM.json. The rerun rule already excludes (c),
+#                            because Delta_ring >= 4.8e-3 at ROL's control
+#                            (REVIEW-IMPL finding 1), so a Newton rerun needs the
+#                            125-step F2 Newton record: submit with WN_ARM=f2
 #                   W-GN     one GN iteration with (c), cap 20, radius 50.6
 #                   W-GN-F2  the same GN iteration with F2 in place of (c). It runs
 #                            because the ring report of step 0b gave Delta_reg = 4.6e-2
@@ -297,6 +305,10 @@ gn)
 walls-gate)
     G=$BASE/cylindrical-walls/gate
     mkdir -p "$G"
+    if [ ! -f "$BASE/code-gn-f52bd1b0/CODE_STATE" ]; then
+        echo "no parent code copy $BASE/code-gn-f52bd1b0 (step 1 of the gate needs it)" >&2
+        exit 1
+    fi
     if [ ! -f "$BASE/gn-gate/run-t2/reference.json" ]; then
         echo "no 2-step reference state in $BASE/gn-gate/run-t2" >&2
         exit 1
@@ -308,8 +320,21 @@ walls-gate)
     ;;
 walls-test)
     G=$BASE/cylindrical-walls/gate
-    for f in gate-pass.json gate-gn-c.json gate-spd-c.json gate-spd-f2.json; do
-        if ! grep -q '"pass": true' "$G/$f" 2>/dev/null; then
+    WN_ARM=${WN_ARM:-c}
+    case $WN_ARM in
+    c)  wn=(--wall-treatment pinned --prior-wall-bc dirichlet) ;;
+    f2) wn=(--wall-treatment free --riesz-pc inactive) ;;
+    *)  echo "WN_ARM must be c or f2" >&2; exit 2 ;;
+    esac
+    # The top-level key only: checks.py writes the JSON with indent 1, so the overall
+    # result is the line ' "pass": true', while each test entry holds a deeper one.
+    # gate-pass.json is written by walls_steps.sh in one line.
+    if ! grep -q '"pass": true' "$G/gate-pass.json" 2>/dev/null; then
+        echo "the wall gate has not passed ($G/gate-pass.json); read walls-gate first" >&2
+        exit 1
+    fi
+    for f in gate-gn-c.json gate-spd-c.json gate-spd-f2.json; do
+        if ! grep -q '^ "pass": true' "$G/$f" 2>/dev/null; then
             echo "the wall gate has not passed ($G/$f); submit and read walls-gate first" >&2
             exit 1
         fi
@@ -321,10 +346,10 @@ walls-test)
             --riesz regularisation --bnk-shift zero --save-control)
     c=(--wall-treatment pinned --prior-wall-bc dirichlet)
     f2=(--wall-treatment free --riesz-pc inactive)
-    n=$(sbatch --parsable --job-name=cyl-walls-newton "${test[@]}" --time=13:00:00 \
-        "$JOB" "$CODE" "$T" compare.py "${common[@]}" "${c[@]}" --hessian full \
-        --initial-radius 0.7908 --krylov-max-it 20 --work-budget 28 \
-        --output "$T/newton-c.json")
+    n=$(sbatch --parsable --job-name=cyl-walls-newton-$WN_ARM "${test[@]}" \
+        --time=13:00:00 "$JOB" "$CODE" "$T" compare.py "${common[@]}" "${wn[@]}" \
+        --hessian full --initial-radius 0.7908 --krylov-max-it 20 --work-budget 28 \
+        --output "$T/newton-$WN_ARM.json")
     g=$(sbatch --parsable --job-name=cyl-walls-gn "${test[@]}" --time=10:00:00 \
         "$JOB" "$CODE" "$T" compare.py "${common[@]}" "${c[@]}" --hessian gn \
         --initial-radius 50.6 --krylov-max-it 20 --max-it 1 --output "$T/gn-c.json")
@@ -333,7 +358,7 @@ walls-test)
     f=$(sbatch --parsable --job-name=cyl-walls-gn-f2 "${test[@]}" --time=10:00:00 \
         "$JOB" "$CODE" "$T" compare.py "${common[@]}" "${f2[@]}" --hessian gn \
         --initial-radius 50.6 --krylov-max-it 20 --max-it 1 --output "$T/gn-f2.json")
-    echo "wall test: W-N $n, W-GN $g, D $d, W-GN-F2 $f (output in $T)"
+    echo "wall test: W-N ($WN_ARM) $n, W-GN $g, D $d, W-GN-F2 $f (output in $T)"
     ;;
 walls-run)
     : "${ARM:?set ARM to c or f2}"
