@@ -27,8 +27,9 @@
 #      which the script does not compare;
 #   2. checks.py gn --gn-parts G13 G3 at 2 steps with (c);
 #   3. checks.py spd with (c) (C4 and C5) and with F2 (C4);
-#   4. the (c) smokes at 2 steps (Newton 2 iterations, GN 1 iteration, cap 5) with the
-#      checks of check_pinned.py and C7 (step_test.py --validity-only).
+#   4. the (c) smokes at 2 steps (Newton 2 iterations at radius 0.79, GN 1 iteration at
+#      radius 50.6, cap 5) with the checks of check_pinned.py and C7 (step_test.py
+#      --validity-only).
 #
 # "diag" (job D, 16 ranks): checks.py gn-curvature at 125 steps with (c): the
 #   curvature along A_D^-1 g at the pinned first guess, J of ROL's control of
@@ -72,8 +73,11 @@ gate)
     echo "### step 4: (c) smokes, pinning and C7 ($(date -u +%H:%M:%SZ))"
     srun -n 1 -c 1 python3 "$D/compare.py" "${t2[@]}" "${newton[@]}" "${C[@]}" \
         --max-it 2 --krylov-max-it 5 --output "$PWD/smoke-newton-c.json"
+    # Radius 50.6 as in W-GN, so that the solve ends at the cap and C7 has a solve
+    # to check; at the default radius the first step ends on the radius.
     srun -n 1 -c 1 python3 "$D/compare.py" "${t2[@]}" "${newton[@]}" "${C[@]}" \
-        --hessian gn --max-it 1 --krylov-max-it 5 --output "$PWD/smoke-gn-c.json"
+        --hessian gn --initial-radius 50.6 --max-it 1 --krylov-max-it 5 \
+        --output "$PWD/smoke-gn-c.json"
     python3 "$B/check_pinned.py" "$PWD/smoke-newton-c.json" "$PWD/smoke-gn-c.json"
     python3 "$D/step_test.py" --validity-only --arm "$PWD/smoke-newton-c.json" \
         --arm "$PWD/smoke-gn-c.json"
