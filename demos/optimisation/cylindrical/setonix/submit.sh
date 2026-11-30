@@ -145,14 +145,15 @@
 #                   U-Newton  TAO BNLS, full Hessian, zero shift, inner product A, free
 #                             rings with the preconditioner (Z^T A Z)^-1 on the inactive
 #                             set (F2), radius 50.6, Krylov cap CAP (default 20), work
-#                             budget U_TAO_BUDGET (default 330), output u-newton.json
+#                             budget U_TAO_BUDGET (default 275), output u-newton.json
 #                   U-GN      the same with the Gauss-Newton product, u-gn.json
 #                   U-ROL     ROL L-BFGS (fresh memory), L2 inner product, radius 1e-3,
 #                             Krylov limit 10, free rings, work budget U_ROL_BUDGET
-#                             (default 360), u-rol.json
+#                             (default 310), u-rol.json
 #                 The budgets are on the budget axis, which counts a gradient as one
-#                 forward run. They are set so that every run passes work 300 on the
-#                 axis of the rule (a gradient at about 0.7). The jobs are submitted in
+#                 forward run. They are set so that every run passes work 250 on the
+#                 axis of the rule (a gradient at about 0.7), where the rule reads
+#                 them (DECISIONS.md item 27). The jobs are submitted in
 #                 the order of UNREG_ARMS (default "newton gn rol"); highmem runs two
 #                 jobs of one user at a time, so the third waits. The phase refuses an
 #                 arm whose record exists. The rule is unregularised_rule.py.
@@ -513,8 +514,8 @@ unreg|unreg-restart)
         done
         for arm in ${UNREG_ARMS:-newton gn rol}; do
             case $arm in
-            rol) budget=${U_ROL_BUDGET:-360} ;;
-            *)   budget=${U_TAO_BUDGET:-330} ;;
+            rol) budget=${U_ROL_BUDGET:-310} ;;
+            *)   budget=${U_TAO_BUDGET:-275} ;;
             esac
             j=$(unreg_submit "$arm" "$U/u-$arm.json" "$budget" "$CONTROL")
             echo "U-$arm (budget $budget, cap $cap for TAO): $j (output in $U)"

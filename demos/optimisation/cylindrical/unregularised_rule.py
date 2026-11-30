@@ -10,12 +10,14 @@ Usage:
 
         --newton u-newton.json@5400 --newton u-newton-part2.json
 
-The question (DECISIONS.md item 26, approved by Sia on 2026-11-30). Without the
+The question (DECISIONS.md items 26 and 27, Sia, 2026-11-30 and 2026-12-01). Without the
 regularisation in the objective, does full Newton (U-Newton) or Gauss-Newton (U-GN)
 through TAO BNLS bring the control closer to the truth per unit of work than ROL
 L-BFGS (U-ROL)? All three runs start from the best control of P-ROL-L2 (iteration
 208) and minimise J = temperature misfit + velocity misfit with the production
-weights. The plan is NOTES/team/unregularised/PLAN.md.
+weights. Sia's aim: "solving the same problem with lower cost or better with the
+second order methods", so the rule has two ways to win. The plan is
+NOTES/team/unregularised/PLAN.md; the review NOTES/team/unregularised/REVIEW.md.
 
 Measures. The control error ``E = sqrt(int (m - T_true)^2 dx / int T_true^2 dx)``,
 the relative L2 distance of the control from the true initial temperature, is the
@@ -32,7 +34,7 @@ every record with its own per-call ratios; the output says when its class differ
 
 The rule, for each challenger X in (U-Newton, U-GN) against U-ROL:
 
-1. ``W*`` is the largest of 100, 200 and 300 that both runs cover. A run covers a
+1. ``W*`` is the largest of 100, 150, 200, 250 and 300 that both runs cover. A run covers a
    level when its final work is at or above it. U-ROL also covers it when it
    converged (a positive TAO reason or ROL's relative gradient test), because its
    last value then stays; any other early stop of U-ROL (its own status test, an
@@ -46,23 +48,30 @@ The rule, for each challenger X in (U-Newton, U-GN) against U-ROL:
    U-ROL is at least 4 times the floor. Then X can still halve ROL's distance to the
    truth. If ``W*`` is not valid, the largest valid level below it replaces it; with
    none, the comparison is not evaluable. The guard applies at every level.
-3. ``E_ROL = E`` of U-ROL at its last row with work at or below ``W*``.
-4. ``W_X``: the interval ``[W_lo, W_hi]`` between the work of the row before X first
-   has ``E <= E_ROL`` and the work of that row (no interpolation, the box
-   convention). ``S = W* / W_X``; the class reads ``S_lo = W* / W_hi``.
-5. Class:
+3. ``E_ROL = E`` of U-ROL at its last row with work at or below ``W*``, and
+   ``E_X(W*)`` the same for X.
+4. A cut arm (no stop reason) whose final work is below ``W*`` is ``not evaluable:
+   restart the arm``, whatever it reached (review C3). The plan restarts it.
+5. The work test, "lower cost". It counts only when U-ROL moved:
+   ``E_ROL <= 0.95 E_0``, with ``E_0`` the E of row 0 of U-ROL (review C2);
+   otherwise it is ``not evaluable: U-ROL did not move``. ``W_X`` is the interval
+   ``[W_lo, W_hi]`` between the work of the row before X first has ``E <= E_ROL``
+   and the work of that row (no interpolation, the box convention).
+   ``S = W* / W_X``, read from ``S_lo = W* / W_hi``:
    - ``works``: ``S_lo >= 3`` and X holds the gain, ``E_X(W*) <= E_ROL``;
    - ``undecided``: ``1.5 <= S_lo < 3``, or ``S_lo >= 3`` without the hold;
-   - ``no gain shown``: ``S_lo < 1.5``, or X never reaches ``E_ROL`` and reached
-     ``W*`` or stopped by itself;
-   - X cut below ``W*`` without reaching ``E_ROL``: ``S <= W* / W_end``. Below 1.5
-     the class is ``no gain shown``; otherwise ``not evaluable`` (it cannot be
-     ``works`` when the bound is below 3, and the output says so).
+   - ``no gain shown``: ``S_lo < 1.5``, or X never reaches ``E_ROL``.
+6. The ratio test, "better": ``R = E_ROL / E_X(W*)`` at equal work. ``R >= 2``:
+   ``works``; ``1.5 <= R < 2``: ``undecided``; below 1.5: ``no gain shown``
+   (review C1). The threshold comes from the unregularised box records: the three
+   runs that the campaign counted as wins have R of 2.8 to 4.0 at work 300, all
+   others 1.86 or below.
+7. The class of X is the higher of the two tests; a test that is not evaluable
+   gives no class, and the other decides. Both tests are reported.
 
-Readings beside the rule, which never change the class: the ratio of U-ROL's value to
-the challenger's value at the level, at equal work; the same rule on J (no floor
+Readings beside the rule, which never change the class: the same rule on J (no floor
 guard, because the floor of J is not measured); the rule with each record's own
-prices; U-GN against U-Newton; E, J and the misfit parts at 100, 200 and 300; the
+prices; U-GN against U-Newton; E, J and the misfit parts at every level; the
 reverse reading (the work at which U-ROL reaches X's E at ``W*``); E over E_floor;
 the final work and stop reason of every run; the Krylov record of the TAO runs.
 
@@ -94,9 +103,18 @@ from pathlib import Path
 from statistics import median
 
 # The levels of W*, and the class boundaries of S_lo.
-LEVELS = (100.0, 200.0, 300.0)
+LEVELS = (100.0, 150.0, 200.0, 250.0, 300.0)
 WORKS = 3.0
 UNDECIDED_FROM = 1.5
+
+# The ratio test: E_ROL(W*) / E_X(W*) at least RATIO_WORKS works, at least
+# RATIO_UNDECIDED is undecided.
+RATIO_WORKS = 2.0
+RATIO_UNDECIDED = 1.5
+
+# The work test counts only when U-ROL's value at W* is at most this share of its
+# value at row 0.
+MOVED = 0.95
 
 # The floor guard: E_ROL(W*) must be at least this multiple of E_floor.
 FLOOR_GUARD = 2.0
@@ -368,6 +386,25 @@ class Run:
 # The rule
 # ---------------------------------------------------------------------------------
 
+def classify_ratio(ratio):
+    """The class of the ratio test for ``R = E_ROL / E_X(W*)``."""
+    if ratio is None:
+        return NOT_EVALUABLE
+    if ratio >= RATIO_WORKS:
+        return "works"
+    if ratio >= RATIO_UNDECIDED:
+        return "undecided"
+    return "no gain shown"
+
+
+def higher_class(a, b):
+    """The higher of two classes; a class that is not evaluable gives way."""
+    known = [c for c in (a, b) if c in CLASSES]
+    if not known:
+        return NOT_EVALUABLE
+    return max(known, key=CLASSES.index)
+
+
 def classify(s_lo, holds):
     """The class of ``S_lo`` and the hold condition."""
     if s_lo >= WORKS:
@@ -397,8 +434,11 @@ def compare(challenger, reference, key="control_error", e_floor=None, levels=LEV
     Returns:
         dict with ``W_star`` (before the guard), ``level`` (after it), the target,
         the challenger's ``value_at_level`` and ``ratio_at_level`` (target over that
-        value, a reading), the crossing, ``S``, ``hold``, ``class``, ``works`` (True,
-        False, or None when not evaluable) and ``notes``.
+        value), ``work_test`` (``applicable``, ``class``, ``crossing``, ``S``,
+        ``hold``) and ``ratio_test`` (``R``, ``class``), ``crossing``, ``S`` and
+        ``hold`` of the work test again, ``S_bound`` for a cut arm, ``class`` (the
+        higher of the two tests), ``works`` (True, False, or None when not
+        evaluable) and ``notes``.
     """
     out = {"key": key, "W_star": None, "level": None, "target": None, "crossing": None,
            "S": None, "S_bound": None, "hold": None, "class": NOT_EVALUABLE,
@@ -431,38 +471,43 @@ def compare(challenger, reference, key="control_error", e_floor=None, levels=LEV
     own, _ = value_at(challenger.rows, level, key)
     out["value_at_level"] = own
     out["ratio_at_level"] = target / own if own else None
-    crossing = work_to_reach(challenger.rows, target, key)
-    if crossing is not None:
-        w_lo, w_hi = crossing
-        s_lo = level / w_hi
-        s_hi = level / w_lo if w_lo > 0 else float("inf")
-        holds = own is not None and own <= target
-        out.update(crossing=[w_lo, w_hi], S=[s_lo, s_hi], hold=holds)
-        out["class"] = classify(s_lo, holds)
-        out["works"] = out["class"] == "works"
-        if s_lo >= WORKS and not holds:
-            out["notes"].append(f"{challenger.name} reaches the target by {w_hi:.1f} but "
-                                f"has {own!r} at {level:g}, above the target: the gain "
-                                "does not hold")
-        if challenger.end < level and challenger.kind == "cut":
-            out["notes"].append(f"{challenger.name} was cut at {challenger.end:.1f}, "
-                                f"before {level:g}; the hold reads its last row")
+    out["work_test"] = work = {"applicable": None, "class": NOT_EVALUABLE,
+                               "crossing": None, "S": None, "hold": None}
+    out["ratio_test"] = ratio = {"R": out["ratio_at_level"],
+                                 "class": classify_ratio(out["ratio_at_level"])}
+    if challenger.kind == "cut" and challenger.end < level:
+        # A cut arm cannot win before its restart (review C3): the rest of its run
+        # is unknown, and the plan restarts it.
+        work["class"] = ratio["class"] = NOT_EVALUABLE
+        out["S_bound"] = level / challenger.end
+        out["notes"].append(f"{challenger.name} was cut at {challenger.end:.1f}, before "
+                            f"{level:g}: not evaluable, restart the arm")
         return out
-    if challenger.kind != "cut" or challenger.end >= level:
-        out.update(S=[0.0, 0.0], hold=False)
-        out["class"] = "no gain shown"
-        out["works"] = False
-        return out
-    bound = level / challenger.end
-    out["S_bound"] = bound
-    out["works"] = False if bound < WORKS else None
-    if bound < UNDECIDED_FROM:
-        out["class"] = "no gain shown"
+    start = reference.rows[0][key]
+    work["applicable"] = target <= MOVED * start
+    if not work["applicable"]:
+        out["notes"].append(f"work test not evaluable: U-ROL did not move ({target!r} "
+                            f"at {level:g} against {MOVED:g} x {start!r} at the start)")
     else:
-        out["class"] = NOT_EVALUABLE
-        out["notes"].append(f"{challenger.name} was cut at {challenger.end:.1f} without "
-                            f"reaching {target!r}: S <= {bound:.3f}"
-                            + (", so it cannot work" if bound < WORKS else ""))
+        crossing = work_to_reach(challenger.rows, target, key)
+        if crossing is None:
+            work.update(S=[0.0, 0.0], hold=False, **{"class": "no gain shown"})
+        else:
+            w_lo, w_hi = crossing
+            s_lo = level / w_hi
+            s_hi = level / w_lo if w_lo > 0 else float("inf")
+            holds = own is not None and own <= target
+            work.update(crossing=[w_lo, w_hi], S=[s_lo, s_hi], hold=holds)
+            work["class"] = classify(s_lo, holds)
+            if s_lo >= WORKS and not holds:
+                out["notes"].append(f"{challenger.name} reaches the target by {w_hi:.1f} "
+                                    f"but has {own!r} at {level:g}, above the target: "
+                                    "the gain does not hold")
+    # Copies of the work test at the top level, for the readers of the earlier keys.
+    out.update(crossing=work["crossing"], S=work["S"], hold=work["hold"])
+    out["class"] = higher_class(work["class"], ratio["class"])
+    out["works"] = (True if out["class"] == "works"
+                    else None if out["class"] == NOT_EVALUABLE else False)
     return out
 
 
@@ -667,29 +712,38 @@ def verdict(records, levels=LEVELS, validity_messages=None):
 # ---------------------------------------------------------------------------------
 
 def describe(result, label):
-    """Lines for one comparison."""
+    """Lines for one comparison: both tests and the class."""
     lines = [f"{label}: W* {result['W_star']}, level used {result['level']}, target "
              f"{result['key']} {result['target']!r}"]
-    if result["crossing"] is not None:
-        w_lo, w_hi = result["crossing"]
-        s_lo, s_hi = result["S"]
-        lines.append(f"  reached between work {w_lo:.2f} and {w_hi:.2f}: S in "
-                     f"[{s_lo:.3f}, {s_hi:.3f}], holds at the level: {result['hold']}")
-    elif result["S"] is not None:
-        lines.append("  never reached: S = 0")
-    elif result["S_bound"] is not None:
+    work = result.get("work_test") or {}
+    if work.get("crossing") is not None:
+        w_lo, w_hi = work["crossing"]
+        s_lo, s_hi = work["S"]
+        lines.append(f"  work test: reached between work {w_lo:.2f} and {w_hi:.2f}, S in "
+                     f"[{s_lo:.3f}, {s_hi:.3f}], holds at the level: {work['hold']}; "
+                     f"class {work['class']}")
+    elif work.get("S") is not None:
+        lines.append(f"  work test: never reached, S = 0; class {work['class']}")
+    else:
+        lines.append(f"  work test: {work.get('class', NOT_EVALUABLE)}")
+    ratio = result.get("ratio_test") or {}
+    if ratio.get("R") is not None:
+        lines.append(f"  ratio test: the challenger has {result['value_at_level']!r} at the "
+                     f"level, R = reference / challenger = {ratio['R']:.3f}; class "
+                     f"{ratio['class']}")
+    if result.get("S_bound") is not None:
         lines.append(f"  cut before the level: S <= {result['S_bound']:.3f}")
-    if result.get("ratio_at_level"):
-        lines.append(f"  beside the rule: at the level the challenger has "
-                     f"{result['value_at_level']!r}, the reference over the challenger "
-                     f"is {result['ratio_at_level']:.3f}")
     lines.append(f"  class: {result['class']}")
+    if work.get("class") in CLASSES and ratio.get("class") in CLASSES \
+            and work["class"] != ratio["class"]:
+        lines.append(f"  note: the two tests differ (work {work['class']}, ratio "
+                     f"{ratio['class']})")
     lines += [f"  note: {n}" for n in result["notes"]]
     return lines
 
 
 def table_lines(records, p, e_floor):
-    """E, J and the misfit parts at 100, 200 and 300 and at the end of each run."""
+    """E, J and the misfit parts at every level and at the end of each run."""
     lines = ["run | at | row | work | E | E / E_floor | J | temperature | velocity"]
     for name, record in records.items():
         rows = priced_rows(record, p)
@@ -721,17 +775,35 @@ def reverse_lines(records, p, pooled):
     return lines
 
 
+def last_products_share(solve, count=5):
+    """The model fall of the last ``count`` products as a share of the solve's fall.
+
+    The model fall after k products is ``0.5 b . d_k`` (``rhs_dot_iterates`` of
+    ``recording.KrylovRecorder``). None when the solve has too few products.
+    """
+    falls = solve.get("rhs_dot_iterates") or []
+    if len(falls) <= count or not falls[-1]:
+        return None
+    return (falls[-1] - falls[-1 - count]) / falls[-1]
+
+
 def krylov_lines(name, record):
-    """One line per Krylov solve of a TAO record."""
+    """One line per Krylov solve of a TAO record (review C5)."""
     lines = []
     for row in record["iterations"]:
         for s in row.get("krylov_solves") or []:
             ritz = s.get("ritz_values") or []
+            residuals = s.get("residual_norms") or []
+            reduction = (residuals[-1] / residuals[0]
+                         if len(residuals) > 1 and residuals[0] else None)
+            share = last_products_share(s)
             lines.append(
                 f"{name} iteration {row['iteration']}: {s.get('iterations')} products "
-                f"({s.get('hessian_product', 'full')}), {s.get('reason_name')}, radius "
-                f"{s.get('trust_radius')}, step {s.get('step_norm')}, Ritz "
-                f"[{min(ritz) if ritz else float('nan'):.4g}, "
+                f"({s.get('hessian_product', 'full')}), {s.get('reason_name')}, residual "
+                f"reduction {reduction if reduction is None else f'{reduction:.3g}'}, "
+                f"last 5 products {share if share is None else f'{share:.3f}'} of the "
+                f"model fall, radius {s.get('trust_radius')}, step {s.get('step_norm')}, "
+                f"Ritz [{min(ritz) if ritz else float('nan'):.4g}, "
                 f"{max(ritz) if ritz else float('nan'):.4g}], line search "
                 f"{row.get('step_length')}")
     return lines
