@@ -990,12 +990,24 @@ def check_gn(args, results):
                           if t.state.output.function_space()
                           == problem.Tic_true.function_space()
                           and t.state.output.name() == "T_0"]
+        # H_GN >= A holds only when the objective holds both regularisation terms
+        # with the weights of the metric, so that their Hessian is A itself. With
+        # the production weights this is the case. An objective without
+        # regularisation (alpha_d = alpha_s = 0, the metric kept at the production
+        # weights) has H_GN = J^T R J, which is only positive semi-definite; G6 then
+        # checks H_GN >= 0 and has no regularisation terms to compare with A.
+        weights = problem.weights
+        has_regularisation = (weights["c_d"] > 0 and weights["c_s"] > 0
+                              and weights["c_d"] == weights["metric_c_d"]
+                              and weights["c_s"] == weights["metric_c_s"])
         # With pinned rings the Neumann regularisation Hessian A_N v and the
         # Dirichlet metric agree on the free rows only, for directions that are zero
         # on the rings; the ring rows are left out of G6 as on the box.
         ok &= gn_checks.check_products(operator, metric, v, w, results,
-                                       has_regularisation=True,
-                                       regularisation_terms=regularisation,
+                                       has_regularisation=has_regularisation,
+                                       regularisation_terms=(regularisation
+                                                             if has_regularisation
+                                                             else None),
                                        fixed_nodes=(ring_node_array(problem) if pinned
                                                     else None))
         say("## G9")

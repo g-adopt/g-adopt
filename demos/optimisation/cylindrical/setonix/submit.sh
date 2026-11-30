@@ -17,6 +17,8 @@
 #     submit.sh walls-test  <code dir>   (the wall test, four jobs, see below)
 #     ARM=<arm> HESSIAN=<h> submit.sh walls-run <code dir> (rerun, see below)
 #     submit.sh rol-start   <code dir>   (Newton from ROL's final control, see below)
+#     submit.sh unreg       <code dir>   (three unregularised runs, see below)
+#     ARM=<arm> PART=<k> BUDGET=<b> submit.sh unreg-restart <code dir> (see below)
 #
 # The plan, the costs and the decision rule are in NOTES/team/cylindrical-newton/PLAN.md
 # of the reunion worktree. Every phase waits for a person to read the results of the
@@ -133,6 +135,32 @@
 #                 rol_start_rule.py. The phase checks the md5 sum of the control file
 #                 and refuses to submit when the record of the run already exists.
 #                 Highmem bills 32 per hour: 608 SU at the default wall limit.
+#
+# The unregularised phases (NOTES/team/unregularised/PLAN.md, DECISIONS.md item 26).
+#   "unreg"       three highmem jobs, 16 ranks, 120 GB, 96 h, into unregularised/, all
+#                 from the final control of P-ROL-L2 (iteration 208, md5 checked) and
+#                 all with the objective without regularisation (--alpha-d 0
+#                 --alpha-s 0: the temperature and velocity misfit terms keep their
+#                 production weights; the metric A keeps the production c_d and c_s):
+#                   U-Newton  TAO BNLS, full Hessian, zero shift, inner product A, free
+#                             rings with the preconditioner (Z^T A Z)^-1 on the inactive
+#                             set (F2), radius 50.6, Krylov cap CAP (default 20), work
+#                             budget U_TAO_BUDGET (default 330), output u-newton.json
+#                   U-GN      the same with the Gauss-Newton product, u-gn.json
+#                   U-ROL     ROL L-BFGS (fresh memory), L2 inner product, radius 1e-3,
+#                             Krylov limit 10, free rings, work budget U_ROL_BUDGET
+#                             (default 360), u-rol.json
+#                 The budgets are on the budget axis, which counts a gradient as one
+#                 forward run. They are set so that every run passes work 300 on the
+#                 axis of the rule (a gradient at about 0.7). The jobs are submitted in
+#                 the order of UNREG_ARMS (default "newton gn rol"); highmem runs two
+#                 jobs of one user at a time, so the third waits. The phase refuses an
+#                 arm whose record exists. The rule is unregularised_rule.py.
+#   "unreg-restart" one more segment of an arm that the wall limit cut: ARM (newton,
+#                 gn or rol), PART (2, 3, ...) and BUDGET (the budget left, from the
+#                 last row of the record before and its lost wall time, PLAN.md
+#                 section 5.3) are required. It starts from the per-iteration control
+#                 file of the segment before and writes u-<arm>-part<PART>.json.
 #
 # The resources of the runs are environment variables with the values of the plan,
 # so that the timing phase can change them without an edit:
@@ -432,10 +460,90 @@ rol-start)
         --krylov-max-it "$cap" --max-it 2 --work-budget 26 --save-control --output "$OUT")
     echo "Newton from ROL's final control (cap $cap, wall $wall): $j (output in $RS)"
     ;;
+unreg|unreg-restart)
+    # The final control of P-ROL-L2, as for rol-start.
+    CONTROL=$BASE/runs-P-b400-n16/rol-lbfgs-L2.control.h5
+    CONTROL_MD5=866bbe4f2769ac8627c9b2b1dc9ff385
+    U=$BASE/unregularised
+    if [ "$(md5sum "$CONTROL" | cut -d' ' -f1)" != "$CONTROL_MD5" ]; then
+        echo "the md5 sum of $CONTROL is not $CONTROL_MD5" >&2
+        exit 1
+    fi
+    mkdir -p "$U"
+    cap=${CAP:-20}
+    # The objective without regularisation and the common start. --max-it is far
+    # above what the budget allows, so the budget stops every run.
+    common=(--rundir "$REF" --timesteps $STEPS --delta-t $DT --alpha-d 0 --alpha-s 0
+            --max-it 1000 --save-control)
+    tao=(--optimiser tao-bnls-riesz --riesz regularisation --bnk-shift zero
+         --wall-treatment free --riesz-pc inactive --initial-radius 50.6
+         --krylov-max-it "$cap")
+    unreg_args() {
+        # $1 arm: the optimiser arguments of that arm.
+        case $1 in
+        newton) echo "${tao[@]} --hessian full" ;;
+        gn)     echo "${tao[@]} --hessian gn" ;;
+        rol)    echo "--optimiser rol-lbfgs --riesz L2" ;;
+        *)      echo "unknown arm $1 (newton, gn or rol)" >&2; return 2 ;;
+        esac
+    }
+    unreg_submit() {
+        # $1 arm, $2 output, $3 budget, $4 first guess. Prints the job id.
+        local args
+        args=$(unreg_args "$1")
+        if [ -e "$2" ]; then
+            # A finished run is not repeated (DECISIONS.md item 12).
+            echo "$2 exists; the run is not repeated" >&2
+            return 1
+        fi
+        # shellcheck disable=SC2086 -- $args holds plain words without spaces
+        sbatch --parsable --job-name="cyl-u-$1" --partition=highmem --ntasks=16 \
+            --mem=120G --time=96:00:00 "$JOB" "$CODE" "$U" compare.py "${common[@]}" \
+            $args --initial-control "$4" --work-budget "$3" --output "$2"
+    }
+    if [ "$PHASE" = unreg ]; then
+        # Every output is checked before the first job goes in, so that the phase
+        # submits all of its arms or none.
+        for arm in ${UNREG_ARMS:-newton gn rol}; do
+            unreg_args "$arm" > /dev/null
+            if [ -e "$U/u-$arm.json" ]; then
+                echo "$U/u-$arm.json exists; the run is not repeated" >&2
+                exit 1
+            fi
+        done
+        for arm in ${UNREG_ARMS:-newton gn rol}; do
+            case $arm in
+            rol) budget=${U_ROL_BUDGET:-360} ;;
+            *)   budget=${U_TAO_BUDGET:-330} ;;
+            esac
+            j=$(unreg_submit "$arm" "$U/u-$arm.json" "$budget" "$CONTROL")
+            echo "U-$arm (budget $budget, cap $cap for TAO): $j (output in $U)"
+        done
+    else
+        : "${ARM:?set ARM to newton, gn or rol}"
+        : "${PART:?set PART to 2, 3, ...}"
+        : "${BUDGET_GIVEN:?set BUDGET to the budget left (PLAN.md section 5.3)}"
+        if [ "$PART" -lt 2 ]; then
+            echo "PART must be 2 or more" >&2
+            exit 2
+        fi
+        if [ "$PART" = 2 ]; then
+            previous=$U/u-$ARM.control.h5
+        else
+            previous=$U/u-$ARM-part$((PART - 1)).control.h5
+        fi
+        if [ ! -f "$previous" ]; then
+            echo "no control file $previous of the segment before" >&2
+            exit 1
+        fi
+        j=$(unreg_submit "$ARM" "$U/u-$ARM-part$PART.json" "$BUDGET" "$previous")
+        echo "U-$ARM part $PART (budget $BUDGET) from $previous: $j"
+    fi
+    ;;
 *)
     echo "unknown phase $PHASE (gates, timing, runs, rolA, radius, metric, hessian20," \
-         "gn-gate, gn-curv, gn-smoke, gn, walls-gate, walls-test, walls-run or" \
-         "rol-start)" >&2
+         "gn-gate, gn-curv, gn-smoke, gn, walls-gate, walls-test, walls-run," \
+         "rol-start, unreg or unreg-restart)" >&2
     exit 2
     ;;
 esac
