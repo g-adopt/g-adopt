@@ -16,6 +16,7 @@
 #     submit.sh walls-gate  <code dir>   (gate of the wall test, see below)
 #     submit.sh walls-test  <code dir>   (the wall test, four jobs, see below)
 #     ARM=<arm> HESSIAN=<h> submit.sh walls-run <code dir> (rerun, see below)
+#     submit.sh rol-start   <code dir>   (Newton from ROL's final control, see below)
 #
 # The plan, the costs and the decision rule are in NOTES/team/cylindrical-newton/PLAN.md
 # of the reunion worktree. Every phase waits for a person to read the results of the
@@ -117,6 +118,21 @@
 #                 HESSIAN=gn, test/newton-f2.json for HESSIAN=full). The wall plan has
 #                 no 125-step F2 Newton test, so ARM=f2 HESSIAN=full needs Sia first.
 #                 The class itself is read by a person from step_test.py.
+#
+# The ROL-start phase (NOTES/team/rol-start/PLAN.md, DECISIONS.md item 25).
+#   "rol-start"   one highmem job, 16 ranks, 120 GB: full Newton (TAO BNLS, zero shift,
+#                 inner product A, free rings, preconditioner (Z^T A Z)^-1 on the
+#                 inactive set, arm F2) from the final control of P-ROL-L2
+#                 (rol-lbfgs-L2.control.h5, iteration 208, J 0.0619459). Initial
+#                 radius 50.6, at most 2 iterations, and a work budget of 26 that
+#                 stops the run after the first iteration when its Krylov solve used
+#                 about 15 or more products, because a second solve at the cap cannot
+#                 end within the wall limit then. The Krylov cap is CAP (default 50)
+#                 and the wall limit RS_WALL (default 19:00:00); the plan gives the
+#                 pairs 50 / 19:00:00 and 40 / 16:00:00. The rule is
+#                 rol_start_rule.py. The phase checks the md5 sum of the control file
+#                 and refuses to submit when the record of the run already exists.
+#                 Highmem bills 32 per hour: 608 SU at the default wall limit.
 #
 # The resources of the runs are environment variables with the values of the plan,
 # so that the timing phase can change them without an edit:
@@ -389,9 +405,37 @@ walls-run)
         --output "$RUNS/tao-$HESSIAN-$ARM.json")
     echo "rerun $HESSIAN with $ARM (cap $CAP, budget $BUDGET): $j"
     ;;
+rol-start)
+    # The final control of P-ROL-L2, as copied and checked on 2026-11-29
+    # (cylindrical-walls/CHECKS.md section 1).
+    CONTROL=$BASE/runs-P-b400-n16/rol-lbfgs-L2.control.h5
+    CONTROL_MD5=866bbe4f2769ac8627c9b2b1dc9ff385
+    RS=$BASE/rol-start
+    OUT=$RS/newton-rol-start.json
+    if [ "$(md5sum "$CONTROL" | cut -d' ' -f1)" != "$CONTROL_MD5" ]; then
+        echo "the md5 sum of $CONTROL is not $CONTROL_MD5" >&2
+        exit 1
+    fi
+    if [ -e "$OUT" ]; then
+        # A finished run is not repeated (DECISIONS.md item 12).
+        echo "$OUT exists; the run is not repeated" >&2
+        exit 1
+    fi
+    cap=${CAP:-50}
+    wall=${RS_WALL:-19:00:00}
+    mkdir -p "$RS"
+    j=$(sbatch --parsable --job-name=cyl-rol-start --partition=highmem --ntasks=16 \
+        --mem=120G --time="$wall" "$JOB" "$CODE" "$RS" compare.py --rundir "$REF" \
+        --timesteps $STEPS --delta-t $DT --optimiser tao-bnls-riesz \
+        --riesz regularisation --bnk-shift zero --hessian full --wall-treatment free \
+        --riesz-pc inactive --initial-control "$CONTROL" --initial-radius 50.6 \
+        --krylov-max-it "$cap" --max-it 2 --work-budget 26 --save-control --output "$OUT")
+    echo "Newton from ROL's final control (cap $cap, wall $wall): $j (output in $RS)"
+    ;;
 *)
     echo "unknown phase $PHASE (gates, timing, runs, rolA, radius, metric, hessian20," \
-         "gn-gate, gn-curv, gn-smoke, gn, walls-gate, walls-test or walls-run)" >&2
+         "gn-gate, gn-curv, gn-smoke, gn, walls-gate, walls-test, walls-run or" \
+         "rol-start)" >&2
     exit 2
     ;;
 esac

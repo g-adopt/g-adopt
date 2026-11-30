@@ -156,8 +156,12 @@ class CylindricalProblem:
         riesz_pc: ``"schur"`` or ``"inactive"``, the preconditioner on BNK's
             inactive set; ``riesz_hessian.InnerProductMat`` reads it.
         taped_objective: the value of J when the tape was recorded. With pinned
-            rings or ring values in the first guess this is J of the free first
-            guess, because the first guess changes after taping.
+            rings, ring values in the first guess or a saved first guess this is J
+            of the free first guess, because the first guess changes after taping.
+        initial_control: with a saved first guess (``build_problem(...,
+            initial_control=path)``), a dict with the file ``path``, its
+            ``iteration`` attribute and the ``match_distance`` of the node
+            matching; empty otherwise, so that the default record keeps its fields.
     """
 
     reduced_functional: object
@@ -182,6 +186,7 @@ class CylindricalProblem:
     wall_settings: dict = field(default_factory=dict)
     riesz_pc: str = "schur"
     taped_objective: Optional[float] = None
+    initial_control: dict = field(default_factory=dict)
 
     # -- the twin-experiment measures --------------------------------------------------
 
@@ -333,6 +338,8 @@ class CylindricalProblem:
             # The ring settings, only when one differs from the default, so that a
             # default record keeps exactly the fields it had.
             **({"wall_treatment": self.wall_settings} if self.wall_nodes else {}),
+            # The saved first guess, only when one was given, for the same reason.
+            **({"initial_control": self.initial_control} if self.initial_control else {}),
         }
 
 
@@ -362,6 +369,60 @@ def _final_temperature(tape, state_space):
                 return obj
     raise RuntimeError("no taped DQ2 'Temperature' found; the cylindrical inverse.py "
                        "no longer names its state as this module expects")
+
+
+def load_saved_control(space, path):
+    """A saved control moved onto ``space`` by node coordinates.
+
+    The file is one that ``compare.py --save-control`` writes: a Q1 Function named
+    "Control" with its own copy of the mesh, and for the per-iteration file an
+    ``iteration`` attribute. Firedrake loads that mesh as a separate mesh object
+    with its own numbering and, in parallel, its own distribution, so the values
+    cannot be copied by index. Every rank gathers the coordinates and values of
+    all owned nodes of the loaded field (66 048 nodes on the annulus, about 2 MB)
+    and takes, for each of its own nodes, ghosts included, the value of the nearest
+    loaded node. When the two meshes are the same, every match distance is 0 and
+    the result is the saved field exactly.
+
+    Args:
+        space: the Q1 control space to load onto.
+        path: the HDF5 file.
+
+    Returns:
+        ``(m, distance, iteration)``: a Function in ``space`` named
+        "Loaded_Control", the largest match distance over the ranks, and the
+        file's ``iteration`` attribute or None (the final-control file has none).
+    """
+    from scipy.spatial import cKDTree
+    comm = space.mesh().comm
+    with CheckpointFile(str(path), "r") as f:
+        mesh_b = f.load_mesh("firedrake_default_extruded")
+        x_b = f.load_function(mesh_b, "Control")
+        try:
+            iteration = int(f.get_attr("/", "iteration"))
+        except Exception:  # noqa: BLE001 -- the final-control files carry none
+            iteration = None
+    # Node coordinates of the saved field, as a Q1 vector field on its own mesh.
+    xy_b = Function(VectorFunctionSpace(mesh_b, "CG", 1)).interpolate(mesh_b.coordinates)
+    # Owned nodes only, so that every node appears once in the gathered arrays.
+    n_b = x_b.function_space().nodes.owned.local_size
+    coords = np.concatenate(comm.allgather(np.array(xy_b.dat.data_ro[:n_b])))
+    values = np.concatenate(comm.allgather(np.array(x_b.dat.data_ro[:n_b])))
+    mesh = space.mesh()
+    xy = Function(VectorFunctionSpace(mesh, "CG", 1)).interpolate(mesh.coordinates)
+    # Every local node, ghosts included, gets its value, so no halo exchange is
+    # needed afterwards.
+    distance, index = cKDTree(coords).query(np.array(xy.dat.data_ro_with_halos))
+    m = Function(space, name="Loaded_Control")
+    m.dat.data_wo_with_halos[:] = values[index]
+    largest = comm.allreduce(float(np.max(distance)) if distance.size else 0.0,
+                             op=MPI.MAX)
+    return m, largest, iteration
+
+
+# A saved first guess must sit on the mesh of the problem: the node matching of
+# ``load_saved_control`` is then exact, and a larger distance means another mesh.
+INITIAL_CONTROL_MATCH_TOLERANCE = 1e-10
 
 
 def prepare_reference(rundir, timesteps, delta_t, make=False):
@@ -412,7 +473,8 @@ def build_problem(rundir, timesteps=PRODUCTION_TIMESTEPS, delta_t=PRODUCTION_DEL
                   alpha_T=1.0, alpha_u=1e-1, alpha_d=1e-2, alpha_s=1e-1,
                   inner_product="regularisation", metric_alpha_d=None,
                   metric_alpha_s=None, make_reference=False, wall_treatment="free",
-                  prior_wall_bc="none", initial_guess_walls=False, riesz_pc="schur"):
+                  prior_wall_bc="none", initial_guess_walls=False, riesz_pc="schur",
+                  initial_control=None):
     """Tape the cylindrical forward model once and return the inverse problem.
 
     Args:
@@ -457,9 +519,23 @@ def build_problem(rundir, timesteps=PRODUCTION_TIMESTEPS, delta_t=PRODUCTION_DEL
             (``riesz_hessian.MaskedInnerProductMat``). Not together with
             ``prior_wall_bc="dirichlet"``, so that the two repairs never mix in one
             record.
+        initial_control: None (default) starts from the first guess of
+            ``inverse.py``. A path starts from a control that ``compare.py
+            --save-control`` wrote, for example the final control of a finished
+            run: the file is loaded with ``load_saved_control`` and becomes the
+            first guess in the same way as the ring values above. The tape is
+            recorded at the first guess of ``inverse.py`` in every case, so
+            ``taped_objective`` stays the J of that first guess. Not together with
+            pinned rings or ring values in the first guess, which would change the
+            saved field.
 
     Returns:
         CylindricalProblem
+
+    Raises:
+        ValueError: for an unknown or contradictory option, and when the saved
+            control lies on another mesh (largest match distance above
+            ``INITIAL_CONTROL_MATCH_TOLERANCE``).
     """
     # The ring options are checked before anything is taped, because a tape at 125
     # steps costs about a quarter of an hour.
@@ -483,6 +559,19 @@ def build_problem(rundir, timesteps=PRODUCTION_TIMESTEPS, delta_t=PRODUCTION_DEL
     if riesz_pc == "inactive" and prior_wall_bc == "dirichlet":
         raise ValueError("riesz_pc='inactive' and prior_wall_bc='dirichlet' are two "
                          "repairs of the same preconditioner; use one of them")
+    if initial_control is not None and (wall_treatment == "pinned" or initial_guess_walls):
+        # Both would overwrite the ring values of the saved field, and then the run
+        # no longer starts from the control it names.
+        raise ValueError("initial_control starts from a saved field as it is; it does "
+                         "not combine with pinned rings or ring values in the first "
+                         "guess")
+    if initial_control is not None:
+        # An absolute path, because prepare_reference moves the process into the
+        # run directory. Checked before the tape, which at 125 steps costs about a
+        # quarter of an hour.
+        initial_control = Path(initial_control).resolve()
+        if not initial_control.is_file():
+            raise FileNotFoundError(f"no saved control {initial_control}")
     rundir = prepare_reference(rundir, timesteps, delta_t, make=make_reference)
     import inverse as production  # tests/adjoint_2d_cylindrical/inverse.py
 
@@ -586,6 +675,23 @@ def build_problem(rundir, timesteps=PRODUCTION_TIMESTEPS, delta_t=PRODUCTION_DEL
                 bc.apply(Tic)
         control.update(Tic)
 
+    saved_start = {}
+    if initial_control is not None:
+        # The saved field as the first guess, by the same route as the ring values
+        # above: ``Tic`` and the checkpoint of the control both take the field, so
+        # TAO, ROL and every measure start from it. The tape stays at the first
+        # guess of inverse.py until the first evaluation of the reduced functional,
+        # which every optimiser makes before any gradient.
+        m, distance, iteration = load_saved_control(Q1, initial_control)
+        if distance > INITIAL_CONTROL_MATCH_TOLERANCE:
+            raise ValueError(f"the saved control {initial_control} lies on another mesh: "
+                             f"largest node match distance {distance:.3e}")
+        with stop_annotating():
+            Tic.assign(m)
+        control.update(Tic)
+        saved_start = {"path": str(initial_control), "iteration": iteration,
+                       "match_distance": distance}
+
     def collect_after_hessian(*args):
         """Collect garbage after each Hessian-vector product.
 
@@ -634,4 +740,5 @@ def build_problem(rundir, timesteps=PRODUCTION_TIMESTEPS, delta_t=PRODUCTION_DEL
                            len(ring_nodes["top"]), op=MPI.SUM))},
         riesz_pc=riesz_pc,
         taped_objective=float(produced["objective"]),
+        initial_control=saved_start,
     )

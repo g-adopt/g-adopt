@@ -1118,42 +1118,15 @@ def check_gn_curvature(args, results):
 def load_control_onto(problem, path):
     """A saved control moved onto the problem's control space by node coordinates.
 
-    The file holds its own copy of the mesh, which firedrake loads as a separate
-    mesh object with its own numbering and, in parallel, its own distribution.
-    Every rank gathers the coordinates and values of all nodes of the loaded field
-    (66 048 nodes, about 2 MB) and takes, for each of its own nodes, the value of
-    the nearest loaded node. The largest match distance is returned; it is 0 when
-    the two meshes are the same.
+    ``cylindrical_problem.load_saved_control`` on the control space of ``problem``,
+    the same loader that ``compare.py --initial-control`` uses.
 
     Returns:
         ``(m, distance, iteration)``: a Function in the control space, the largest
         match distance over the ranks, and the file's ``iteration`` attribute or
         None.
     """
-    from firedrake import CheckpointFile, VectorFunctionSpace
-    from scipy.spatial import cKDTree
-    with CheckpointFile(str(path), "r") as f:
-        mesh_b = f.load_mesh("firedrake_default_extruded")
-        x_b = f.load_function(mesh_b, "Control")
-        try:
-            iteration = int(f.get_attr("/", "iteration"))
-        except Exception:  # noqa: BLE001 -- the final-control files carry none
-            iteration = None
-    xy_b = Function(VectorFunctionSpace(mesh_b, "CG", 1)).interpolate(mesh_b.coordinates)
-    n_b = x_b.function_space().nodes.owned.local_size
-    coords = np.concatenate(COMM.allgather(np.array(xy_b.dat.data_ro[:n_b])))
-    values = np.concatenate(COMM.allgather(np.array(x_b.dat.data_ro[:n_b])))
-    Q1 = problem.Tic.function_space()
-    xy = Function(VectorFunctionSpace(problem.mesh, "CG", 1)).interpolate(
-        problem.mesh.coordinates)
-    # Every local node, ghosts included, gets its value, so no halo exchange is
-    # needed afterwards.
-    distance, index = cKDTree(coords).query(np.array(xy.dat.data_ro_with_halos))
-    m = Function(Q1, name="Loaded_Control")
-    m.dat.data_wo_with_halos[:] = values[index]
-    largest = COMM.allreduce(float(np.max(distance)) if distance.size else 0.0,
-                             op=MPI.MAX)
-    return m, largest, iteration
+    return cp.load_saved_control(problem.Tic.function_space(), path)
 
 
 def control_ring_values(problem, path):

@@ -17,6 +17,10 @@ Usage:
     python compare.py --optimiser rol-lbfgs --rundir RUN --timesteps 125 \
         --delta-t 1.2e-5 --work-budget 200 --output rol.json
 
+    # one run from the final control of another run
+    python compare.py --optimiser tao-bnls-riesz --rundir RUN --timesteps 125 \
+        --delta-t 1.2e-5 --initial-control rol-lbfgs-L2.control.h5 --output start.json
+
 The optimiser back-ends are the ones of the box benchmark, imported unchanged from
 ``demos/optimisation/box/``: ``optimisers.run_rol`` and ``optimisers.run_tao``, the
 preconditioner and the metric-shifted Hessian of ``riesz_hessian.py``, and the
@@ -292,6 +296,12 @@ def parse_args(argv=None):
                              "'inactive' the exact inverse (Z^T A Z)^-1 of the metric "
                              "on the inactive set, factorised for each active set. "
                              "Not together with --prior-wall-bc dirichlet")
+    parser.add_argument("--initial-control", default=None, metavar="H5",
+                        help="start from this saved control (a file of --save-control, "
+                             "for example rol-lbfgs-L2.control.h5) instead of the first "
+                             "guess of inverse.py. The tape is recorded at the first "
+                             "guess as always. Not with --wall-treatment pinned or "
+                             "--initial-guess-walls")
     parser.add_argument("--output", default=None, help="JSON record")
     parser.add_argument("--save-control", action="store_true",
                         help="write the control of every iteration to <output stem>.control.h5 and the final control to <output stem>.h5")
@@ -434,7 +444,11 @@ def main(argv=None):
         alpha_s=args.alpha_s, inner_product=args.riesz,
         make_reference=args.make_reference, wall_treatment=args.wall_treatment,
         prior_wall_bc=args.prior_wall_bc, initial_guess_walls=args.initial_guess_walls,
-        riesz_pc=args.riesz_pc)
+        riesz_pc=args.riesz_pc,
+        # Resolved here, because build_problem moves the process into the run
+        # directory and a relative path would then point elsewhere.
+        initial_control=(None if args.initial_control is None
+                         else Path(args.initial_control).resolve()))
     log(f"problem: {problem.timesteps} steps of {problem.delta_t}, "
         f"{problem.Tic.function_space().dim()} control dofs, inner product "
         f"{problem.inner_product.name}, J at taping {problem.taped_objective:.10e}, "
@@ -444,6 +458,11 @@ def main(argv=None):
         f"ring values in the first guess {walls['first_guess_walls']}, preconditioner "
         f"{walls['riesz_pc']}, ring nodes {walls['wall_nodes_bottom']} + "
         f"{walls['wall_nodes_top']}")
+    if problem.initial_control:
+        start = problem.initial_control
+        log(f"first guess: saved control {start['path']} (iteration {start['iteration']}, "
+            f"node match distance {start['match_distance']:.1e}), control error "
+            f"{problem.control_error():.6e}")
 
     kwargs, settings = optimiser_settings(args, problem)
     record = {
