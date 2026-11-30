@@ -34,8 +34,11 @@ The rule, for each challenger X in (U-Newton, U-GN) against U-ROL:
 
 1. ``W*`` is the largest of 100, 200 and 300 that both runs cover. A run covers a
    level when its final work is at or above it. U-ROL also covers it when it
-   stopped by itself (any stop reason other than the work budget), because its
-   last control then stays. X also covers it when it stopped by itself, or when it
+   converged (a positive TAO reason or ROL's relative gradient test), because its
+   last value then stays; any other early stop of U-ROL (its own status test, an
+   iteration limit, a failure) leaves the value at the level unknown, as in
+   ``summarise_gn.py``. X also covers it when it stopped by itself for any reason
+   other than the work budget (S is 0 if it never reached the target), or when it
    has no stop reason (cut by the wall limit or a crash); step 5 treats the cut.
 2. Floor guard. No Q1 control can have E below ``E_floor = sqrt(initial_misfit_floor
    / norm_ic)`` (3.77e-3 at 125 steps; ROL's control has 0.222). The level ``W*``
@@ -314,19 +317,26 @@ def work_to_reach(rows, target, key):
 # ---------------------------------------------------------------------------------
 
 def end_kind(stop_reason):
-    """``"cut"``, ``"budget"`` or ``"self"`` (any other stop of the optimiser).
+    """``"cut"``, ``"budget"``, ``"converged"`` or ``"other"``.
 
     ``run_tao`` and ``run_rol`` write "work budget of N forward-equivalents spent" for
-    the budget, "TAO converged reason N" or "gradient fell to ..." or "ROL status
-    test" for a stop of their own, and nothing while the run is going, so a record
-    without a stop reason was cut by the wall limit or a crash.
+    the budget, "gradient fell to ..." for ROL's relative gradient test, "TAO
+    converged reason N" (N > 0 for a convergence test, N < 0 for an iteration limit
+    or a failure) and "ROL status test" for ROL's own end, and nothing while the run
+    is going, so a record without a stop reason was cut by the wall limit or a
+    crash. The convergence test is the one of ``summarise_gn.stopped_by_convergence``.
     """
     reason = (stop_reason or "").strip()
     if not reason:
         return "cut"
-    if re.match(r"work budget of", reason):
+    if reason.startswith("work budget of"):
         return "budget"
-    return "self"
+    if reason.startswith("gradient fell to"):
+        return "converged"
+    match = re.fullmatch(r"TAO converged reason (-?\d+)", reason)
+    if match and int(match.group(1)) > 0:
+        return "converged"
+    return "other"
 
 
 class Run:
@@ -344,8 +354,8 @@ class Run:
         if self.end >= level:
             return True
         if reference:
-            return self.kind == "self"
-        return self.kind in ("self", "cut")
+            return self.kind == "converged"
+        return self.kind in ("converged", "other", "cut")
 
     def how(self):
         """How the run ended, in words."""

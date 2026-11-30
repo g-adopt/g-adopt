@@ -139,9 +139,10 @@ def test_classify(s_lo, holds, expected):
 
 
 @pytest.mark.parametrize("reason, kind", [
-    (None, "cut"), ("", "cut"), (BUDGET, "budget"), ("TAO converged reason 3", "self"),
-    ("TAO converged reason -6", "self"), ("gradient fell to 1e-06 of its starting value",
-                                          "self"), ("ROL status test", "self")])
+    (None, "cut"), ("", "cut"), (BUDGET, "budget"), ("TAO converged reason 3", "converged"),
+    ("TAO converged reason -6", "other"), ("TAO converged reason -2", "other"),
+    ("gradient fell to 1e-06 of its starting value", "converged"),
+    ("ROL status test", "other")])
 def test_end_kind(reason, kind):
     assert rule.end_kind(reason) == kind
 
@@ -275,6 +276,22 @@ def test_converged_reference_keeps_its_last_value():
     r = result["pooled"]["U-Newton"]["rule"]
     assert r["W_star"] == 300.0
     assert r["target"] == pytest.approx(target)
+
+
+def test_reference_that_stopped_without_converging_lowers_w_star():
+    # ROL's own status test after 150 rows (work 255): its value at 300 is unknown.
+    target = rol_error_at(200, rows=150)
+    result = run_rule(make("U-ROL", rol_errors(150), stop_reason="ROL status test"),
+                      make("U-Newton", tao_errors("U-Newton", 2, target)))
+    assert result["pooled"]["U-Newton"]["rule"]["W_star"] == 200.0
+
+
+def test_challenger_that_failed_covers_the_level():
+    # TAO stopped on a failure (negative reason) after 4 iterations: S = 0 at 300.
+    result = run_rule(make("U-ROL", rol_errors()),
+                      make("U-Newton", [0.2219] * 5, stop_reason="TAO converged reason -6"))
+    r = result["pooled"]["U-Newton"]["rule"]
+    assert r["W_star"] == 300.0 and r["class"] == "no gain shown"
 
 
 def test_cut_reference_lowers_w_star():
