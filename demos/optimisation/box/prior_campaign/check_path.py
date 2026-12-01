@@ -29,8 +29,8 @@ and J0), the Krylov record of every solve (cap, first trust radius, the shift, t
 product, the active set), the wall deviations of every gradient row, the prior block
 that the problem computed, the ROL table of the log (the radius of iteration 0 and
 the Krylov counts), and the unused-option reports of PETSc and petsctools in the
-log (``PETSC_OPTIONS=-options_left``). The settings in the record are checked by
-``path_rule.validity``. ``records`` exits with status 1 when a check fails;
+log (``PETSC_OPTIONS=-options_left``). It also applies ``path_rule.validity`` to
+the settings in the record. ``records`` exits with status 1 when a check fails;
 ``path_rule.py --checks`` reads its JSON.
 
 The Firedrake parts need the environment of the runs and run on Gadi in
@@ -215,7 +215,7 @@ def all_solves(record):
     return out
 
 
-def check_run(arm, record, view, log, sigma_rule=None, tiny=False):
+def check_run(arm, record, view, log, sigma_rule=None, tiny=False, settings=True):
     """The checks of one run against its arm.
 
     Args:
@@ -225,6 +225,7 @@ def check_run(arm, record, view, log, sigma_rule=None, tiny=False):
         log: the text of the job log, or None.
         sigma_rule: sigma of the Gauss-Newton rule, for Q-L22-S.
         tiny: the 40-iteration gate runs on the tiny state.
+        settings: also apply ``path_rule.validity`` to the settings in the record.
 
     Returns:
         dict with ``failures`` (messages; empty when the run passes) and ``info``.
@@ -234,6 +235,8 @@ def check_run(arm, record, view, log, sigma_rule=None, tiny=False):
     rows = record.get("iterations") or []
     if not rows:
         return {"failures": ["no iteration row"], "info": info}
+    if settings:
+        failures += [f"setting: {m}" for m in rule.validity(arm, record, sigma_rule, tiny)]
     kind = rule.ur.end_kind(record.get("stop_reason"))
     info.append(f"stop reason {record.get('stop_reason')!r} ({kind}), {len(rows)} rows")
     if kind == "cut":

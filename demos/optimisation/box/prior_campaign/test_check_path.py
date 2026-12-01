@@ -16,6 +16,7 @@ import pytest
 
 import check_path as cp
 import path_rule as rule
+import test_path_rule as tp
 
 GN = Path.home() / "runs/prior-campaign/GN"
 SEPT_VIEW = Path.home() / "runs/tao-view/run.log"
@@ -95,11 +96,11 @@ Tao Object: (pyadjoint_8_) 1 MPI process
 """
 
 
-def q_record(arm="Q-L22", walls_only_iterations=(1, 1, 1), sigma=None):
-    """A complete BQNKLS record with three solves on the walls alone and one with
-    interior active nodes."""
+def q_record(arm="Q-L22", walls_only_iterations=(1, 1, 1)):
+    """A complete BQNKLS record of the plan with three solves on the walls alone and
+    one with interior active nodes."""
     spec = rule.ARMS[arm]
-    sigma = rule.SIGMA if sigma is None else sigma
+    sigma = tp.SIGMA_RULE if spec["sigma"] == "rule" else spec["sigma"]
     solves = [{"solve": k, "max_it": 20, "trust_radius": 0.2 if k == 0 else 0.5,
                "hessian_product": None, "active": 130, "iterations": n,
                "hessian_shift": 0.0, "hessian_shift_calls": 0}
@@ -107,14 +108,17 @@ def q_record(arm="Q-L22", walls_only_iterations=(1, 1, 1), sigma=None):
     solves.append({"solve": len(solves), "max_it": 20, "trust_radius": 0.5,
                    "hessian_product": None, "active": 140, "iterations": 7,
                    "hessian_shift": 0.0, "hessian_shift_calls": 0})
-    return {"iterations": [{"iteration": 0, "krylov_solves": solves[:2]},
-                           {"iteration": 1, "krylov_solves": solves[2:]}],
-            "stop_reason": "work budget of 800 forward-equivalents spent",
-            "final_control_error": 0.01, "recording_errors": [],
-            "gradients": [{"wall_max_dev_bottom": 0.0, "wall_max_dev_top": 0.0}],
-            "prior": {"kind": "sigma-L", "form_c_d": 2.0 / sigma ** 2,
-                      "form_c_s": 2.0 * spec["L"] ** 2 / sigma ** 2,
-                      "wall_treatment": {"wall_nodes_bottom": 65, "wall_nodes_top": 65}}}
+    record = tp.settings(arm)
+    record["prior"].update(kind="sigma-L", form_c_d=2.0 / sigma ** 2,
+                           form_c_s=2.0 * spec["L"] ** 2 / sigma ** 2)
+    record.update(iterations=[{"iteration": 0, "J": 0.1, "control_error": tp.E0,
+                               "krylov_solves": solves[:2]},
+                              {"iteration": 1, "J": 0.05, "control_error": 0.2,
+                               "krylov_solves": solves[2:]}],
+                  stop_reason="work budget of 800 forward-equivalents spent",
+                  final_control_error=0.01,
+                  gradients=[{"wall_max_dev_bottom": 0.0, "wall_max_dev_top": 0.0}])
+    return record
 
 
 GOOD_Q_LOG = "Problem built: window 80 steps, control dofs 4225, inner product regularisation, x\n"
@@ -209,15 +213,15 @@ def test_real_newton_run_against_n_l22():
     those of the legacy sigma (so the metric checks pass), and an iteration limit of
     500, which is the one check that fails."""
     record, view, log = real("T-N")
-    failures = cp.check_run("N-L22", record, view, log)["failures"]
+    failures = cp.check_run("N-L22", record, view, log, settings=False)["failures"]
     assert failures == ["-tao_view: max_it is 500, planned 5000"]
 
 
 def test_real_gauss_newton_run_against_the_product():
     record, view, log = real("T-GN-R")
-    failures = cp.check_run("N-L22-R", record, view, log)["failures"]
+    failures = cp.check_run("N-L22-R", record, view, log, settings=False)["failures"]
     assert any("products ['gn'], planned 'full'" in f for f in failures)
-    failures = cp.check_run("G-L22", record, view, log)["failures"]
+    failures = cp.check_run("G-L22", record, view, log, settings=False)["failures"]
     assert not any("products" in f for f in failures)
 
 
@@ -228,7 +232,7 @@ def test_real_gauss_newton_run_against_the_product():
 ])
 def test_real_newton_run_against_other_arms(arm, needle):
     record, view, log = real("T-N")
-    failures = cp.check_run(arm, record, view, log)["failures"]
+    failures = cp.check_run(arm, record, view, log, settings=False)["failures"]
     assert any(needle in f for f in failures), failures
 
 
@@ -237,22 +241,22 @@ def test_real_newton_run_with_a_shift_or_a_moved_wall():
     shifted = copy.deepcopy(record)
     shifted["iterations"][3]["krylov_solves"][0]["hessian_shift"] = 1e-4
     assert any("Hessian shift" in f
-               for f in cp.check_run("N-L22", shifted, view, log)["failures"])
+               for f in cp.check_run("N-L22", shifted, view, log, settings=False)["failures"])
     moved = copy.deepcopy(record)
     moved["gradients"][5]["wall_max_dev_top"] = 1e-17
     assert any("wall deviation" in f
-               for f in cp.check_run("N-L22", moved, view, log)["failures"])
+               for f in cp.check_run("N-L22", moved, view, log, settings=False)["failures"])
     cut = copy.deepcopy(record)
     cut["stop_reason"] = ""
-    assert any("cut" in f for f in cp.check_run("N-L22", cut, view, log)["failures"])
+    assert any("cut" in f for f in cp.check_run("N-L22", cut, view, log, settings=False)["failures"])
 
 
 def test_real_rol_run():
     """T-ROL is g-adopt's ROL with free walls: the R-L2-free settings that the log
     and the record show, and not those of R-L2."""
     record, view, log = real("T-ROL")
-    assert cp.check_run("R-L2-free", record, view, log)["failures"] == []
-    failures = cp.check_run("R-L2", record, view, log)["failures"]
+    assert cp.check_run("R-L2-free", record, view, log, settings=False)["failures"] == []
+    failures = cp.check_run("R-L2", record, view, log, settings=False)["failures"]
     for needle in ("radius of iteration 0", "inner product 'L2'", "wall deviation",
                    "form_c_d"):
         assert any(needle in f for f in failures), (needle, failures)
@@ -264,12 +268,20 @@ def test_planned_bqnk_run_passes():
 
 
 def test_q_sigma_arm_uses_the_rule_sigma():
-    record = q_record("Q-L22-S", sigma=1.91)
-    assert cp.check_run("Q-L22-S", record, BQNK_VIEW, GOOD_Q_LOG, sigma_rule=1.91)[
-        "failures"] == []
+    record = q_record("Q-L22-S")
+    assert cp.check_run("Q-L22-S", record, BQNK_VIEW, GOOD_Q_LOG,
+                        sigma_rule=tp.SIGMA_RULE)["failures"] == []
     failures = cp.check_run("Q-L22-S", record, BQNK_VIEW, GOOD_Q_LOG, sigma_rule=2.0)[
         "failures"]
     assert any("form_c_d" in f for f in failures)
+    assert any(f.startswith("setting: prior sigma") for f in failures)
+
+
+def test_settings_of_the_record_are_checked():
+    record = q_record()
+    record["tao_options"].pop("tao_bnk_pmax")
+    failures = cp.check_run("Q-L22", record, BQNK_VIEW, GOOD_Q_LOG)["failures"]
+    assert failures == ["setting: TAO option tao_bnk_pmax is None, the arm has '0'"]
 
 
 @pytest.mark.parametrize("change, needle", [
