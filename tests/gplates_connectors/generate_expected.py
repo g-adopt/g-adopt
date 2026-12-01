@@ -44,6 +44,7 @@ from regression_config import (
     POLYGON_SCALAR_INPUT_POINT_COUNT,
     TEST_AGES,
     REGRESSION_LAYER_HEIGHTS,
+    reduced_quantities,
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -78,19 +79,6 @@ def make_mesh():
     return mesh
 
 
-def reduced(f_space, values):
-    f = fd.Function(f_space)
-    f.dat.data_with_halos[:] = values
-    return {
-        "volume": float(fd.assemble(f * fd.dx)),
-        "surface": float(fd.assemble(f * fd.ds_t)),
-        "mean": float(values.mean()),
-        "std": float(values.std()),
-        "min": float(values.min()),
-        "max": float(values.max()),
-    }
-
-
 def walk_connectors(connectors_by_name, Q, ages):
     """Drive all connectors in lockstep through the same age series.
 
@@ -110,7 +98,7 @@ def walk_connectors(connectors_by_name, Q, ages):
         ndtime = sample_connector.source.age2ndtime(float(age))
         for name in connectors_by_name:
             sfs[name].update_plate_reconstruction(ndtime)
-            out[name][age] = reduced(Q, sfs[name].dat.data_ro_with_halos.copy())
+            out[name][age] = reduced_quantities(sfs[name])
             print(f"    {name} age={age} Ma  ->  "
                   f"vol={out[name][age]['volume']:.6e}, "
                   f"surf={out[name][age]['surface']:.6e}")
@@ -129,8 +117,8 @@ def main():
         static_polygons=files.get("static_polygons"),
     )
 
-    _mesh = make_mesh()
-    Q = fd.FunctionSpace(_mesh, "CG", 1)
+    mesh = make_mesh()
+    Q = fd.FunctionSpace(mesh, "CG", 1)
 
     reference = {}
 

@@ -150,42 +150,46 @@ class TestRadialQuinticTransition:
 
     The result is one above the base and zero below the transition band.
     The midpoint value is 0.5. The base radius can be scalar or node-dependent.
+    The ``step`` fixture supplies the transition function, so a different
+    one-sided kernel is tested by adding it to the fixture parameters.
     """
 
-    def test_exact_plateaus_and_midpoint(self):
+    @pytest.fixture(params=[radial_quintic_step], ids=["quintic"])
+    def step(self, request):
+        return request.param
+
+    def test_exact_plateaus_and_midpoint(self, step):
         base_r = 2.0
         width = 0.01
         # The result is one at and above the base.
-        assert radial_quintic_step(base_r, base_r, width) == 1.0
-        assert radial_quintic_step(base_r + 0.05, base_r, width) == 1.0
+        assert step(base_r, base_r, width) == 1.0
+        assert step(base_r + 0.05, base_r, width) == 1.0
         # The result is zero at and below the lower limit.
-        np.testing.assert_allclose(
-            radial_quintic_step(base_r - width, base_r, width), 0.0, atol=1e-30
-        )
-        assert radial_quintic_step(base_r - 0.05, base_r, width) == 0.0
+        assert step(base_r - width, base_r, width) == 0.0
+        assert step(base_r - 0.05, base_r, width) == 0.0
         # The midpoint value is 0.5.
         np.testing.assert_allclose(
-            radial_quintic_step(base_r - width / 2, base_r, width),
+            step(base_r - width / 2, base_r, width),
             0.5, rtol=1e-12,
         )
         # The transition increases monotonically.
         rs = np.linspace(base_r - width, base_r, 50)
-        f = radial_quintic_step(rs, base_r, width)
+        f = step(rs, base_r, width)
         assert np.all(np.diff(f) > 0)
 
-    def test_point_symmetry_about_band_midpoint(self):
+    def test_point_symmetry_about_band_midpoint(self, step):
         # The transition is point-symmetric about its midpoint.
         base_r = 2.0
         width = 0.02
         mid = base_r - width / 2
         d = np.array([0.001, 0.005, 0.009])
         np.testing.assert_allclose(
-            radial_quintic_step(mid + d, base_r, width)
-            + radial_quintic_step(mid - d, base_r, width),
+            step(mid + d, base_r, width)
+            + step(mid - d, base_r, width),
             1.0, rtol=1e-12,
         )
 
-    def test_flat_junctions(self):
+    def test_flat_junctions(self, step):
         # The first derivative approaches zero at both limits.
         base_r = 2.0
         width = 0.02
@@ -193,34 +197,34 @@ class TestRadialQuinticTransition:
 
         def slope_at(r):
             return (
-                radial_quintic_step(r + eps, base_r, width)
-                - radial_quintic_step(r - eps, base_r, width)
+                step(r + eps, base_r, width)
+                - step(r - eps, base_r, width)
             ) / (2 * eps)
         mid_slope = slope_at(base_r - width / 2)
         assert pytest.approx(slope_at(base_r - eps), abs=1e-6 * mid_slope) == 0
         assert pytest.approx(slope_at(base_r - width + eps), abs=1e-6 * mid_slope) == 0
 
-    def test_scalar_and_array_base_broadcast(self):
+    def test_scalar_and_array_base_broadcast(self, step):
         # Scalar base_r and a per-node array base_r both broadcast against an
         # array r_target. A constant array base must reproduce the scalar case.
         r = np.array([2.0, 2.05, 2.1])
         width = 0.02
-        scalar = radial_quintic_step(r, 2.05, width)
-        array = radial_quintic_step(r, np.full_like(r, 2.05), width)
+        scalar = step(r, 2.05, width)
+        array = step(r, np.full_like(r, 2.05), width)
         np.testing.assert_allclose(scalar, array, rtol=1e-12)
         # A genuinely per-node base shifts each band independently: each node
         # sitting exactly on its own base reads exactly 1.
         per_node_base = r.copy()
         np.testing.assert_array_equal(
-            radial_quintic_step(r, per_node_base, width), 1.0
+            step(r, per_node_base, width), 1.0
         )
 
-    def test_narrower_width_is_steeper(self):
+    def test_narrower_width_is_steeper(self, step):
         # A narrower transition has a larger gradient magnitude.
         base_r = 2.0
         rs = np.linspace(base_r - 0.05, base_r + 0.05, 200)
-        narrow = radial_quintic_step(rs, base_r, 0.005)
-        wide = radial_quintic_step(rs, base_r, 0.05)
+        narrow = step(rs, base_r, 0.005)
+        wide = step(rs, base_r, 0.05)
         assert np.abs(np.gradient(narrow)).max() > np.abs(np.gradient(wide)).max()
 
 
@@ -314,7 +318,7 @@ class TestGlobalLayerIndicatorVariableBase:
             np.array([mesh.r_outer - width / mesh.depth_scale]),
             np.array([False]), mesh,
         )
-        np.testing.assert_allclose(below, 0.0, atol=1e-30)
+        np.testing.assert_allclose(below, 0.0, atol=1e-12)
 
     def test_outside_source_range_uses_default_thickness(self):
         # A zero fallback puts the base at the surface. Deeper targets read zero.

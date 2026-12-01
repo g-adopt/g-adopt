@@ -1,11 +1,14 @@
-"""Shared configuration for the connector regression fixture.
+"""Shared configuration and reduction for the connector regression fixture.
 
 Imported by BOTH ``test_gplates_connectors.py`` (which loads the pickled
 reference) and ``generate_expected.py`` (which produces it). The
-reference values are computed from these numbers, so the two sides must agree
-exactly — a disagreement would compare the test against a fixture built for a
-different configuration. One definition, read by both, removes that hazard.
+reference values are computed from these numbers and reduced by
+``reduced_quantities``, so the two sides must agree exactly — a disagreement
+would compare the test against a fixture built for a different configuration.
+One definition, read by both, removes that hazard.
 """
+
+import firedrake as fd
 
 # Plate-model oldest age, and the cloud point counts for the two producers.
 OLDEST_AGE = 120
@@ -27,3 +30,16 @@ TEST_AGES = (100, 50, 0)
 # nodes at roughly 0, 29, 87 and 202 km depth, which straddle the base and
 # make the integrals genuinely age-sensitive.
 REGRESSION_LAYER_HEIGHTS = (0.60, 0.25, 0.08, 0.04, 0.02, 0.01)
+
+
+def reduced_quantities(f):
+    """Return the volume and surface integrals of ``f`` and its DoF statistics."""
+    values = f.dat.data_ro_with_halos
+    return {
+        "volume": float(fd.assemble(f * fd.dx)),
+        "surface": float(fd.assemble(f * fd.ds_t)),
+        "mean": float(values.mean()),
+        "std": float(values.std()),
+        "min": float(values.min()),
+        "max": float(values.max()),
+    }

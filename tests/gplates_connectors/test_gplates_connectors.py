@@ -37,9 +37,9 @@ from gtrack import (
 )
 from gtrack.config import TracerConfig
 
-# The reference values are computed from these numbers. The generator script
-# imports the same module, so the test and the reference cannot use different
-# settings. pytest puts this directory on sys.path, so the import works as is.
+# The reference values come from these settings and this reduction. The generator
+# script imports the same module, so the test and the reference cannot use
+# different ones. pytest puts this directory on sys.path, so the import works.
 from regression_config import (
     OLDEST_AGE,
     LITH_TRACKER_POINT_COUNT,
@@ -47,6 +47,7 @@ from regression_config import (
     POLYGON_SCALAR_INPUT_POINT_COUNT,
     TEST_AGES,
     REGRESSION_LAYER_HEIGHTS,
+    reduced_quantities,
 )
 
 
@@ -186,20 +187,6 @@ def Q(regression_mesh):
 # Regression: the four factory connectors through GplatesScalarFunction
 # ---------------------------------------------------------------------------
 
-def _reduced_quantities(f):
-    """Volume and surface integrals of a scalar Function on the regression
-    mesh, plus mean / std / min / max of its DoF values."""
-    values = f.dat.data_ro_with_halos
-    return {
-        "volume": float(fd.assemble(f * fd.dx)),
-        "surface": float(fd.assemble(f * fd.ds_t)),
-        "mean": float(values.mean()),
-        "std": float(values.std()),
-        "min": float(values.min()),
-        "max": float(values.max()),
-    }
-
-
 def _evaluate_connectors_lockstep(connectors_by_name, Q, ages):
     """Drive all connectors in lockstep through the same age series.
 
@@ -217,7 +204,7 @@ def _evaluate_connectors_lockstep(connectors_by_name, Q, ages):
         ndtime = sample.source.age2ndtime(float(age))
         for name in connectors_by_name:
             sfs[name].update_plate_reconstruction(ndtime)
-            out[name][age] = _reduced_quantities(sfs[name])
+            out[name][age] = reduced_quantities(sfs[name])
     return out
 
 
