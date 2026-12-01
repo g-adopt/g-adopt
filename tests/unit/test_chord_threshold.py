@@ -55,13 +55,13 @@ class ExplicitCloudSource(Source):
             connector normalises both clouds itself.
     """
 
-
     def __init__(self, xyz):
         self.xyz = np.asarray(xyz, dtype=float)
         self.thickness = np.linspace(50.0, 200.0, len(self.xyz))
         self.gplates_connector = FakeGplatesConnector()
         self.comm = MPI.COMM_SELF
         self._is_root = True
+
     @property
     def provides(self) -> frozenset[str]:
         return frozenset({"thickness"})
