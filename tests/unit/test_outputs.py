@@ -197,8 +197,8 @@ class TestRadialQuinticTransition:
                 - radial_quintic_step(r - eps, base_r, width)
             ) / (2 * eps)
         mid_slope = slope_at(base_r - width / 2)
-        assert abs(slope_at(base_r - eps)) < 1e-6 * mid_slope
-        assert abs(slope_at(base_r - width + eps)) < 1e-6 * mid_slope
+        assert pytest.approx(slope_at(base_r - eps), abs=1e-6 * mid_slope) == 0
+        assert pytest.approx(slope_at(base_r - width + eps), abs=1e-6 * mid_slope) == 0
 
     def test_scalar_and_array_base_broadcast(self):
         # Scalar base_r and a per-node array base_r both broadcast against an

@@ -55,7 +55,6 @@ class ExplicitCloudSource(Source):
             connector normalises both clouds itself.
     """
 
-    provides = frozenset({"thickness"})
 
     def __init__(self, xyz):
         self.xyz = np.asarray(xyz, dtype=float)
@@ -63,6 +62,9 @@ class ExplicitCloudSource(Source):
         self.gplates_connector = FakeGplatesConnector()
         self.comm = MPI.COMM_SELF
         self._is_root = True
+    @property
+    def provides(self) -> frozenset[str]:
+        return frozenset({"thickness"})
 
     def _compute_sources(self, age):
         return {"xyz": self.xyz, "thickness": self.thickness}
@@ -221,8 +223,7 @@ class TestStraddle:
         # The cases exercise the single-neighbour and multi-neighbour branches.
         thetas = [0.497, 0.503, 0.51]
         mask = outside_source_range_mask(source_xyz, thetas, 0.5)
-        np.testing.assert_array_equal(mask, [False, True, True])
-        assert mask.dtype == np.bool_
+        np.testing.assert_array_equal(mask, [False, True, True], strict=True)
 
 
 # ---------------------------------------------------------------------------
