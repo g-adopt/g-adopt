@@ -15,7 +15,6 @@ core, rotation, centre-of-mass frame, sea level). A minimal script:
 
     solver = SelfGravitatingGIASolver(
         u, psi, approximation, dt=dt, time_scheme="bdf2",
-        internal_variable_family="Quadrature", quad_degree=4,
         gravity_bcs={OUTER: {"dtn": CylindricalDtN(8)},
                      INNER: {"dtn": CylindricalDtN(8)}},
         couplings=[FluidCore(boundary=RC, rho_core=rho_c),
@@ -408,12 +407,15 @@ class SelfGravitatingGIASolver(SolverConfigurationMixin):
       dt: the time step; a `Real` Function supports taped changes.
       time_scheme: `"backward_euler"` or `"bdf2"` (variable step, backward
         Euler first step).
-      internal_variable_family: `"DG"` (the history is an unknown, eliminated
-        cell by cell in the preconditioner) or `"Quadrature"` (eliminated at
-        quadrature points by a local Newton solve; natural displacement
-        boundaries only).
-      internal_variable_degree: the DG degree, default 1. The Quadrature
-        history takes its degree from `history_quad_degree` (or
+      internal_variable_family: `"Quadrature"` (default; the history is
+        eliminated at quadrature points by a local Newton solve) or `"DG"`
+        (the history is an unknown, eliminated cell by cell in the
+        preconditioner). The Quadrature family takes natural displacement
+        boundaries only and no strong `"psi"` condition; a `"u"` or `"un"`
+        condition needs `"DG"`. The defaults of `internal_variable_degree`
+        and `quad_degree` follow the family.
+      internal_variable_degree: the degree of the DG history, default 1. The
+        Quadrature history takes its degree from `history_quad_degree` (or
         `quad_degree`) and refuses another value here.
       quad_degree: the volume quadrature degree of the mechanics, and of the
         Quadrature history unless `history_quad_degree` is given. `None`
@@ -553,7 +555,7 @@ class SelfGravitatingGIASolver(SolverConfigurationMixin):
         dt,
         gravity_bcs: dict,
         time_scheme: str = "backward_euler",
-        internal_variable_family: str = "DG",
+        internal_variable_family: str = "Quadrature",
         internal_variable_degree: int | None = None,
         quad_degree: int | None = None,
         history_quad_degree: int | None = None,
@@ -593,8 +595,10 @@ class SelfGravitatingGIASolver(SolverConfigurationMixin):
                     f"quadrature rule of degree {history_quad_degree} "
                     "(history_quad_degree, which defaults to quad_degree="
                     f"{quad_degree}); got internal_variable_degree="
-                    f"{internal_variable_degree}. Set history_quad_degree "
-                    "for another degree of the history.")
+                    f"{internal_variable_degree}, the degree of a DG history. "
+                    "Set history_quad_degree for another degree of the "
+                    "Quadrature history, or internal_variable_family='DG' "
+                    "for a DG history.")
             internal_variable_degree = history_quad_degree
         else:
             if history_quad_degree is not None:
@@ -658,12 +662,15 @@ class SelfGravitatingGIASolver(SolverConfigurationMixin):
         if self.family == "Quadrature":
             if displacement_conditions:
                 raise NotImplementedError(
-                    "The Quadrature history supports natural displacement "
-                    "boundaries only; use the DG family, or a FluidCore.")
+                    "The Quadrature history (the default family) supports "
+                    "natural displacement boundaries only; build the solver "
+                    "with internal_variable_family='DG', or replace the "
+                    "condition by a FluidCore.")
             if any("psi" in bc for bc in gravity_bcs.values()):
                 raise NotImplementedError(
-                    "The Quadrature history does not support a strong 'psi' "
-                    "condition.")
+                    "The Quadrature history (the default family) does not "
+                    "support a strong 'psi' condition; build the solver with "
+                    "internal_variable_family='DG' for one.")
         self.couplings = ordered(couplings)
 
         # The displacement source of the potential row is integrated at the

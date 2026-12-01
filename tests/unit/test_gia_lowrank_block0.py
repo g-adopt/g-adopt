@@ -83,7 +83,7 @@ def build(meshes, representation, *, truncation=3, fluid_core=True,
           rotation=True, solver_parameters=None, dt=1.0,
           approximation_kwargs=None, nullspace=None,
           initial_displacement=None):
-    """One coupled solver on the annulus, in either representation.
+    """One coupled solver on the annulus with a DG history, in either representation.
 
     Mirrors `NOTES/measurements/lowrank-iterative/lowrank_block0.py`, which is
     where the measurements in the finding come from, so that a count asserted
@@ -153,7 +153,7 @@ def build(meshes, representation, *, truncation=3, fluid_core=True,
         u, psi, approx, dt=fd.Constant(dt), gravity_bcs=gravity_bcs,
         bcs=mechanics_bcs, couplings=couplings,
         dtn_representation=representation, nullspace=nullspace,
-        solver_parameters=solver_parameters)
+        solver_parameters=solver_parameters, internal_variable_family="DG")
     return solver, u, psi
 
 

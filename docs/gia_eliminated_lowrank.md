@@ -1,6 +1,6 @@
 # Material elimination with low-rank DtN
 
-The Quadrature history family keeps displacement, potential and physical
+The Quadrature history family (the default) keeps displacement, potential and physical
 global scalars in the mixed Newton vector, with material histories stored
 separately. With the low-rank DtN representation (the default) the DtN modal
 multipliers are eliminated too:
@@ -15,8 +15,8 @@ solver = SelfGravitatingGIASolver(
 )
 ```
 
-The coupled DG history family and the multiplier representation remain
-available.
+The coupled DG history family (`internal_variable_family="DG"`) and the
+multiplier representation remain available.
 
 ## Operator, preconditioner and reverse calculation
 

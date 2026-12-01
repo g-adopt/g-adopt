@@ -417,7 +417,8 @@ class TestGeometryAssertions:
         u, psi = new_fields(meshes)
         with pytest.raises(ValueError, match="sheet measure is empty"):
             SelfGravitatingGIASolver(u, psi, approximation(), dt=1.0,
-                                     gravity_bcs=bcs, bcs=mechanics_bcs(sub))
+                                     gravity_bcs=bcs, bcs=mechanics_bcs(sub),
+                                     internal_variable_family="DG")
 
     @pytest.mark.longtest
     def test_dtn_boundary_measures_match_their_radii(self, solved):
@@ -474,7 +475,7 @@ class TestGeometryAssertions:
             SelfGravitatingGIASolver(
                 u, psi, approximation(self_gravity_number=None), dt=1.0,
                 gravity_bcs=gravity_bcs(parent, sheet=False),
-                bcs={CURVE_RC: {"un": 0.0}})
+                bcs={CURVE_RC: {"un": 0.0}}, internal_variable_family="DG")
 
 
 class TestConstruction:
@@ -1149,7 +1150,8 @@ class TestBlockOneInThreeDimensions:
             u, psi, approximation(), dt=1.0,
             gravity_bcs={"top": {"dtn": SphericalDtN(L)},
                          "bottom": {"dtn": SphericalDtN(L)}},
-            bcs=bcs, couplings=couplings, dtn_representation="multiplier")
+            bcs=bcs, couplings=couplings, dtn_representation="multiplier",
+            internal_variable_family="DG")
         return solver, u, psi
 
     def test_b1_near_nullspace_composes_with_core_pressure(self):
@@ -2014,7 +2016,7 @@ class TestCentreOfMassFrame(CentreOfMassFrame):
             bcs={"top": {"normal_stress": B_MU * SIGMA_HAT}},
             couplings=[FluidCore(boundary="bottom", rho_core=self.RHO_CORE),
                        CentreOfMass()],
-            dtn_representation="multiplier")
+            dtn_representation="multiplier", internal_variable_family="DG")
         Z = solver.solution_space
         frame = [solver.field_index[f"centre_of_mass_{i}"] for i in range(3)]
         assert frame == list(range(len(Z) - 3, len(Z)))

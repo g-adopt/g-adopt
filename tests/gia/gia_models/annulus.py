@@ -114,7 +114,8 @@ def coupling(solver, cls):
 
 def build(meshes, *, rotation=True, truncation=3, sheet=True,
           approximation_kwargs=None, declare_nullspace=False,
-          dtn_representation="lowrank", couplings=(), **kwargs):
+          dtn_representation="lowrank", couplings=(),
+          internal_variable_family="DG", **kwargs):
     """The annulus solver: rigid core, `cos 2 phi` load on Re, optional rotation.
 
     Args:
@@ -131,11 +132,12 @@ def build(meshes, *, rotation=True, truncation=3, sheet=True,
       dtn_representation: `"lowrank"` (the default of the solver) or
         `"multiplier"`.
       couplings: further couplings, appended to those above.
-      kwargs: passed to `SelfGravitatingGIASolver` (`solver_parameters`,
-        `solver_parameters_extra`, `scaling_factor`, `nullspace`,
-        `internal_variable_family`, ...). The Quadrature family refuses the
+      internal_variable_family: the history family. `"DG"` by default,
+        because the Quadrature family (the solver's default) refuses the
         rigid core's `un` condition; build a fluid core for it
         (`TestFluidCore.build_fluid`).
+      kwargs: passed to `SelfGravitatingGIASolver` (`solver_parameters`,
+        `solver_parameters_extra`, `scaling_factor`, `nullspace`, ...).
 
     Returns:
       `(solver, u, psi)`, with `u` and `psi` the Functions the solver writes
@@ -161,7 +163,8 @@ def build(meshes, *, rotation=True, truncation=3, sheet=True,
         u, psi, approximation(**(approximation_kwargs or {})), dt=1.0,
         gravity_bcs=gravity_bcs(parent, truncation=truncation, sheet=False),
         bcs=bcs, couplings=[*loads, *couplings],
-        dtn_representation=dtn_representation, **kwargs)
+        dtn_representation=dtn_representation,
+        internal_variable_family=internal_variable_family, **kwargs)
     return solver, u, psi
 
 

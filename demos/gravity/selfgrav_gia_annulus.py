@@ -192,13 +192,17 @@ class AiryRestoringStress(Coupling):
 def build_solver(parent, sub, *, dt=1.0, truncation=5, rotation=True,
                  solver_parameters=None, solver_parameters_extra=None,
                  declare_nullspace=True, fluid_limit=False, lam_factor=1.0,
-                 fluid_core=None, dtn_representation="lowrank", **solver_kwargs):
+                 fluid_core=None, dtn_representation="lowrank",
+                 internal_variable_family="DG", **solver_kwargs):
     """The coupled solver and the pieces a gate needs.
 
     Returns `(solver, bcs, C)`: the solver; `bcs`, the mechanics conditions
     that a plain mechanics solver needs for the same load and core (the load
     as a `normal_stress`, and `un = 0` for the rigid core), which gate G0
     uses; and the polar moment `C`.
+
+    The history is the DG family, the one that takes the rigid core's
+    `un = 0`; the solver's default Quadrature family refuses that condition.
 
     `declare_nullspace` is on by default and is defect D-2's fix. With free slip
     `un = 0` at the CMB and traction at the surface there is no condition on the
@@ -328,6 +332,7 @@ def build_solver(parent, sub, *, dt=1.0, truncation=5, rotation=True,
         u, psi, approx, dt=dt_function, gravity_bcs=gravity_bcs,
         bcs=solver_bcs, couplings=couplings,
         dtn_representation=dtn_representation,
+        internal_variable_family=internal_variable_family,
         solver_parameters=solver_parameters,
         solver_parameters_extra=solver_parameters_extra,
         **solver_kwargs)

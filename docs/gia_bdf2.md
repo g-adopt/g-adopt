@@ -54,7 +54,7 @@ current mixed state; the existing BE-only restart file is not sufficient.
 
 ## Nonlinear elimination at mechanics quadrature points
 
-Select the Quadrature history family, which keeps the material histories
+The Quadrature history family, the default, keeps the material histories
 outside the global unknown vector. Their quadrature degree is the residual
 integration degree. For example, combining material elimination with low-rank
 DtN:
@@ -145,7 +145,8 @@ stress parameter.
   callbacks and user-supplied Jacobians are refused. Backstress also requires
   natural displacement boundaries.
 - Native coupled Quadrature histories encounter a Firedrake cross-mesh compiler
-  limitation. Use DG histories for the normal coupled solver. The test-only
+  limitation. Use the DG history family (`internal_variable_family="DG"`)
+  for a history inside the coupled unknown vector. The test-only
   independent quadrature reference uses separate coefficient fields and a
   serial unreduced Newton solve to bypass this limitation.
 - The custom block implements first reverse derivatives for Function inputs;

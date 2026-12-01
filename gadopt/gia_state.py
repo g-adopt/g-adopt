@@ -301,11 +301,16 @@ def read_state(checkpoint, solver, *, idx=None, prefix: str = "") -> dict:
 def _mismatch_message(key, stored, value, solver) -> str:
     """The message of `read_state` for a configuration key that differs.
 
-    A Quadrature history of another degree has its values at other points,
-    and the solver option that sets the degree is `history_quad_degree`
-    (which defaults to `quad_degree`), so the message names it.
+    For a key that a solver option sets, the message names the option and
+    the value that reads the file: `internal_variable_family` (a solver
+    built without it has the Quadrature family, so a file of a DG run needs
+    `internal_variable_family='DG'`), and for a Quadrature history of
+    another degree `history_quad_degree` (which defaults to `quad_degree`).
     """
     message = f"The checkpoint was written with {key}={stored!r}; this solver has {value!r}."
+    if key == "internal_variable_family":
+        message += (f" Build the solver with internal_variable_family={stored!r} "
+                    "to read it.")
     if key == "history_degree" and solver.family == "Quadrature":
         message += (f" The Quadrature history of the file is stored at the points of "
                     f"the quadrature rule of degree {stored}; build the solver with "
@@ -360,8 +365,11 @@ def state_from_checkpoint(solver, fields: Mapping, metadata: Mapping | None = No
                          f"runs order {order}.")
     quadrature = float(metadata.get(MATERIAL_SOLVER_KIND_KEY, 0.0)) == 1.0
     if quadrature != (solver.family == "Quadrature"):
-        raise ValueError("The checkpoint's history family does not match the "
-                         f"solver's {solver.family!r} family.")
+        written_family = "Quadrature" if quadrature else "DG"
+        raise ValueError(
+            f"The checkpoint holds a {written_family} history; this solver has "
+            f"the {solver.family!r} history family. Build the solver with "
+            f"internal_variable_family={written_family!r} to read it.")
     # The earlier solver stored its history at the points of its one
     # volume rule, so the stored degree is the degree of the history.
     written_degree = float(metadata.get(MATERIAL_QUAD_DEGREE_KEY, -1))

@@ -556,6 +556,84 @@ def test_a_state_of_another_history_degree_is_refused(meshes, tmp_path):
             read_state(chk, reader, idx=0)
 
 
+# -- Default history family --------------------------------------------------------
+
+def _solver_without_family(meshes, *, couplings=None, **kwargs):
+    """A solver of `HISTORY_DEGREE_CASE` built without `internal_variable_family`.
+
+    `gia_cases.build_new` always names the family and, on the Quadrature
+    family, `quad_degree`; this builder names neither unless `kwargs` does,
+    so the solver takes both defaults.
+
+    Args:
+      meshes: the parent annulus and its mantle submesh.
+      couplings: the couplings; `None` gives the fluid core of the case.
+      kwargs: further arguments of the solver.
+    """
+    parent, sub = meshes
+    if couplings is None:
+        couplings = [cp.FluidCore(boundary=C.CURVE_RC, rho_core=1.2, g=1.)]
+    return NewSolver(fd.Function(fd.VectorFunctionSpace(sub, "CG", 2)),
+                     fd.Function(fd.FunctionSpace(parent, "CG", 2)),
+                     C.approximation(HISTORY_DEGREE_CASE), dt=C.dt_function(sub),
+                     gravity_bcs=C.gravity_bcs(parent), couplings=couplings,
+                     solver_parameters="direct", **kwargs)
+
+
+def test_the_default_history_family_is_quadrature(meshes):
+    """Without `internal_variable_family` the solver has the Quadrature history.
+
+    No solve. The default solver has the family, the degrees, the fields and
+    the checkpoint configuration of one built with
+    `internal_variable_family="Quadrature"`; `quad_degree` defaults to 4
+    there and to 6 on the DG family. A rigid core and a DG degree, which
+    only the DG family takes, are refused with a message that names
+    `internal_variable_family='DG'`.
+    """
+    default = inspect.signature(NewSolver).parameters["internal_variable_family"].default
+    assert default == "Quadrature"
+    solver = _solver_without_family(meshes)
+    named = _solver_without_family(meshes, internal_variable_family="Quadrature")
+    dg = _solver_without_family(meshes, internal_variable_family="DG")
+    assert solver.family == "Quadrature"
+    assert solver.quad_degree == named.quad_degree == 4
+    assert solver.history_quad_degree == named.history_quad_degree == 4
+    assert solver.field_names == named.field_names
+    assert "history" not in solver.field_names
+    assert configuration(solver) == configuration(named)
+    assert dg.quad_degree == 6 and dg.history_quad_degree is None
+    with pytest.raises(NotImplementedError, match="internal_variable_family='DG'"):
+        _solver_without_family(meshes, couplings=[], bcs={C.CURVE_RC: {"un": 0.0}})
+    with pytest.raises(ValueError, match="internal_variable_family='DG'"):
+        _solver_without_family(meshes, internal_variable_degree=1)
+
+
+def test_a_state_of_a_dg_run_is_refused_by_a_solver_without_the_family(meshes, tmp_path):
+    """The family of a DG state is named to a reader built with the default family.
+
+    No time step: the state of a DG solver at construction is written. A
+    solver built without `internal_variable_family` has the Quadrature
+    history, and `read_state` refuses the file before it loads a field.
+    `state_from_checkpoint` refuses a file of the earlier solver without
+    history-family metadata, which holds a DG history. Both messages name
+    `internal_variable_family='DG'`, the option that reads the file.
+    """
+    from pathlib import Path
+    writer, _, _ = C.build_new(meshes, HISTORY_DEGREE_CASE.but(family="DG"))
+    directory = Path(meshes[0].comm.bcast(str(tmp_path), root=0))
+    path = str(directory / "state.h5")
+    with fd.CheckpointFile(path, "w") as chk:
+        chk.save_mesh(meshes[0])
+        write_state(chk, writer, idx=0)
+    assert stored_configuration(path)["internal_variable_family"] == "DG"
+    reader = _solver_without_family(meshes)
+    with fd.CheckpointFile(path, "r") as chk:
+        with pytest.raises(ValueError, match="internal_variable_family='DG'"):
+            read_state(chk, reader, idx=0)
+    with pytest.raises(ValueError, match="internal_variable_family='DG'"):
+        state_from_checkpoint(reader, {}, None)
+
+
 # -- Interface ----------------------------------------------------------------------
 
 @pytest.mark.longtest
@@ -598,7 +676,8 @@ def test_the_approximation_is_not_written(meshes):
     NewSolver(fd.Function(fd.VectorFunctionSpace(sub, "CG", 2)),
               fd.Function(fd.FunctionSpace(parent, "CG", 2)), material,
               dt=C.dt_function(sub), gravity_bcs=C.gravity_bcs(parent),
-              bcs={C.CURVE_RC: {"un": 0.0}}, solver_parameters="direct")
+              bcs={C.CURVE_RC: {"un": 0.0}}, solver_parameters="direct",
+              internal_variable_family="DG")
     assert not hasattr(material, "mu")
 
 
@@ -626,7 +705,8 @@ def test_invalid_combinations_are_refused(meshes, couplings, bcs, message):
                   fd.Function(fd.FunctionSpace(parent, "CG", 2)),
                   C.approximation(Case()), dt=C.dt_function(sub),
                   gravity_bcs=C.gravity_bcs(parent), bcs=bcs,
-                  couplings=couplings(sub), solver_parameters="direct")
+                  couplings=couplings(sub), solver_parameters="direct",
+                  internal_variable_family="DG")
 
 
 def test_a_sheet_in_the_gravity_conditions_is_refused(meshes):
@@ -637,7 +717,8 @@ def test_a_sheet_in_the_gravity_conditions_is_refused(meshes):
         NewSolver(fd.Function(fd.VectorFunctionSpace(sub, "CG", 2)),
                   fd.Function(fd.FunctionSpace(parent, "CG", 2)),
                   C.approximation(Case()), dt=C.dt_function(sub),
-                  gravity_bcs=bcs, bcs={C.CURVE_RC: {"un": 0.0}})
+                  gravity_bcs=bcs, bcs={C.CURVE_RC: {"un": 0.0}},
+                  internal_variable_family="DG")
 
 
 def test_the_quadrature_family_refuses_a_weak_displacement_condition(meshes):
@@ -739,7 +820,8 @@ def test_a_mode_that_violates_a_strong_condition_is_refused(meshes):
         NewSolver(fd.Function(V), fd.Function(fd.FunctionSpace(parent, "CG", 2)),
                   C.approximation(Case()), dt=C.dt_function(sub),
                   gravity_bcs=C.gravity_bcs(parent), bcs={C.CURVE_RC: {"u": 0.0}},
-                  nullspace=basis, solver_parameters="direct")
+                  nullspace=basis, solver_parameters="direct",
+                  internal_variable_family="DG")
 
 
 @pytest.mark.longtest
@@ -792,7 +874,8 @@ def test_the_nullspace_check_can_be_skipped(meshes):
         NewSolver(fd.Function(V), fd.Function(fd.FunctionSpace(parent, "CG", 2)),
                   C.approximation(Case()), dt=C.dt_function(sub),
                   gravity_bcs=C.gravity_bcs(parent), bcs={C.CURVE_RC: {"u": 0.0}},
-                  nullspace=basis, solver_parameters="direct", check_nullspace=False)
+                  nullspace=basis, solver_parameters="direct", check_nullspace=False,
+                  internal_variable_family="DG")
 
 
 def test_the_residual_loses_only_its_part_along_the_declared_rotation(meshes):
@@ -967,7 +1050,7 @@ def test_a_traction_without_a_surface_load_warns(meshes):
                   gravity_bcs=C.gravity_bcs(parent),
                   bcs={C.CURVE_RC: {"un": 0.0},
                        C.CURVE_RE: {"normal_stress": C.load_expression(sub)}},
-                  solver_parameters="direct")
+                  solver_parameters="direct", internal_variable_family="DG")
 
 
 @pytest.mark.longtest
