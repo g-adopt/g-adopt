@@ -94,7 +94,7 @@ class MockScalarFieldConnector(ScalarFieldConnector):
     Tracks call count so tests can verify caching behaviour.
     """
 
-    def __init__(self, gplates_connector, value=1.0, comm=MPI.COMM_WORLD):
+    def __init__(self, gplates_connector, value=1.0):
         # The real ScalarFieldConnector.__init__ wants a Source + an Output;
         # we skip it deliberately and set just the attributes that
         # GplatesScalarFunction reads through us.
