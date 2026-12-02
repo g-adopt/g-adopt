@@ -216,7 +216,9 @@ class LithosphereConnectorFactory(ConnectorFactory):
     """Create connectors for a global lithosphere source.
 
     Fixes the classes to ``PointCloudSource``, ``GlobalLayerIndicator`` and
-    ``HalfSpaceCoolingGeotherm``. ``create_indicator_output`` and
+    ``HalfSpaceCoolingGeotherm``, which is the combination for a layer that
+    covers the sphere, such as the gtrack lithosphere cloud with its oceanic
+    and continental points. ``create_indicator_output`` and
     ``create_geotherm_output`` take the keyword arguments of the two output
     classes.
 

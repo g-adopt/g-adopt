@@ -55,7 +55,10 @@ __all__ = [
 ]
 
 
-# Mesh geometry
+# Seconds in one million Julian years of 365.25 days.
+_SECONDS_PER_MYR = 3.15576e13
+
+
 @dataclass(frozen=True)
 class MeshConfig:
     """Define mesh geometry for conversions from radius to physical depth.
@@ -66,6 +69,10 @@ class MeshConfig:
     only thing needed to move between the two, and it is kept in one frozen
     object so a connector cannot pick up a mesh scale that disagrees with the
     one its outputs assume.
+
+    The defaults describe Earth's mantle in the usual G-ADOPT scaling: the
+    mantle depth of 2890 km is one mesh unit and the core radius is 1.208, so
+    the surface radius is 2.208.
 
     Args:
         r_outer: Surface radius in non-dimensional mesh units.
@@ -132,7 +139,7 @@ def ocean_erf_normalized(
         np.asarray(age_myr, dtype=float),
     )
 
-    age_sec = np.maximum(age_myr, 0.0) * 3.15576e13
+    age_sec = np.maximum(age_myr, 0.0) * _SECONDS_PER_MYR
     a = 2.0 * np.sqrt(thermal_diffusivity_m2_per_s * np.maximum(age_sec, 1.0))
 
     result = np.array(depth_m > 0, dtype=float)
@@ -279,8 +286,7 @@ class RadialTransition(ABC):
     def step(
         self, r_target: np.ndarray, base_r: np.ndarray | float, mesh: MeshConfig
     ) -> np.ndarray:
-        """Return the radial profile: one at the top of the layer, zero below
-        its base.
+        """Return the radial profile, one at the top of the layer and zero below.
 
         Args:
             r_target: Target radii, in non-dimensional mesh units.
@@ -446,12 +452,9 @@ class InterpolatedBaseDepth(BaseDepth):
         outside_source_range: np.ndarray,
         mesh: MeshConfig,
     ) -> np.ndarray | float:
-        # np.where builds a new array, so the interpolated input is not
-        # modified. Nodes outside the source range take the fallback thickness.
         thickness_km = np.where(
             outside_source_range, self.fallback_thickness_km, interpolated["thickness"]
         )
-        # Convert the thickness in km to a nondimensional radius below the surface.
         return mesh.r_outer - thickness_km / mesh.depth_scale
 
 
@@ -555,9 +558,6 @@ class SourceLateralWeight(LateralWeight):
         interpolated: dict[str, np.ndarray],
         outside_source_range: np.ndarray,
     ) -> np.ndarray | float:
-        # np.clip returns a new array, so the in-place fallback assignment
-        # below does not modify the interpolated input. The fallback value
-        # 1.0 is inside [0, 1], so doing the clip first gives the same result.
         lateral_weight = np.clip(interpolated["lateral_weight"], 0.0, 1.0)
         lateral_weight[outside_source_range] = 1.0
         return lateral_weight
@@ -606,15 +606,12 @@ class LayerIndicator(OutputStrategy):
         )
 
 
-# ---------------------------------------------------------------------------
-# Concrete outputs
-# ---------------------------------------------------------------------------
-
 class GlobalLayerIndicator(LayerIndicator):
     """Create an indicator field for a layer that covers the sphere.
 
-    A preset over ``LayerIndicator`` for the unbounded case: oceanic
-    lithosphere, or any layer present everywhere and varying only in thickness.
+    A preset over ``LayerIndicator`` for the unbounded case: the gtrack
+    lithosphere cloud with its oceanic and continental points, or any layer
+    present everywhere and varying only in thickness.
     The ``thickness`` channel is required whether or not the base depth is
     actually read from it, so that swapping ``fixed_base_depth_km`` on and off
     does not change what the paired source must provide.
@@ -652,8 +649,6 @@ class GlobalLayerIndicator(LayerIndicator):
             base,
             lateral_weight,
         )
-        # Fixed contract: thickness is always required (even with a fixed base,
-        # where the channel is not consumed). The strategy adds its channels.
         self.requires = frozenset({"thickness"}) | lateral_weight.requires
         self.base_transition_width_km = base_transition_width_km
         self.fixed_base_depth_km = fixed_base_depth_km
@@ -697,7 +692,6 @@ class BoundedLayerIndicator(LayerIndicator):
             base,
             MembershipLateralWeight(),
         )
-        # Fixed contract: both channels are required even with a fixed base.
         self.requires = frozenset({"masked_thickness", "membership"})
         self.base_transition_width_km = base_transition_width_km
         self.fixed_base_depth_km = fixed_base_depth_km
@@ -706,8 +700,10 @@ class BoundedLayerIndicator(LayerIndicator):
 class HalfSpaceCoolingGeotherm(OutputStrategy):
     """Create a normalised half-space cooling geotherm.
 
-    The output for oceanic lithosphere, where plate age controls the thermal
-    structure. Where the source cloud has no point in range, the profile is
+    The output for a source whose points carry a material age, such as the
+    gtrack lithosphere cloud, where oceanic points carry their seafloor age and
+    continental points a fixed old age. Where the source cloud has no point in
+    range, the profile is
     that of a default plate with the fallback thickness and age. A fallback
     thickness of zero gives mantle temperature below the surface.
 
@@ -749,8 +745,6 @@ class HalfSpaceCoolingGeotherm(OutputStrategy):
         outside_source_range: np.ndarray,
         mesh: MeshConfig,
     ) -> np.ndarray:
-        # np.where builds new arrays, so the interpolated inputs are not
-        # modified. Nodes outside the source range take the fallback values.
         age_myr = np.where(
             outside_source_range, self.fallback_age_myr, interpolated["age"]
         )
