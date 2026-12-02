@@ -47,7 +47,8 @@ GPLATES_FIELDS = REPO_ROOT / "demos/mantle_convection/gplates_fields"
 CONTINENTAL_DATA = GPLATES_FIELDS / "continental_lithospheric_thickness_mesh.h5"
 CRATON_SHAPEFILE = GPLATES_FIELDS / "Craton_Boundaries_Inferred.shp"
 
-# Oldest age of the plate model, in Ma, and the cloud sizes of the producers.
+# Oldest age, in Ma, that this case reconstructs, and the cloud sizes of the
+# producers. The plate model itself reaches 1 Ga.
 OLDEST_AGE = 120
 LITH_TRACKER_POINT_COUNT = 2000
 POLYGON_BACKGROUND_POINT_COUNT = 3000

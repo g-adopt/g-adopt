@@ -90,14 +90,10 @@ class ScalarFieldConnector:
         self._interpolator = SphericalKNNInterpolator(self.interpolation)
         self.gc_collect_frequency = gc_collect_frequency
 
-        # The result cache uses age and target-array identity. A weak reference
-        # avoids retaining an array after its caller releases it.
         self.reconstruction_age: float | None = None
         self._cached_result: np.ndarray | None = None
         self._cached_coords_ref: weakref.ref | None = None
         self._gc_call_counter = 0
-
-    # Time delegates (most callers reach through the connector)
 
     def ndtime2age(self, ndtime: float) -> float:
         return self.source.ndtime2age(ndtime)
@@ -113,7 +109,6 @@ class ScalarFieldConnector:
     def comm(self) -> MPI.Comm:
         return self.source.comm
 
-    # Main entry point
     def get_indicator(
         self,
         target_coords: np.ndarray,
@@ -207,7 +202,6 @@ class ScalarFieldConnector:
         """
         return (hash(target_coords.tobytes()), self.interpolation)
 
-    # Computation
     def _compute(
         self,
         sources_dict: dict[str, np.ndarray],
