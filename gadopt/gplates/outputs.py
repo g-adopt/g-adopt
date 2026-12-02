@@ -120,7 +120,8 @@ def ocean_erf_normalized(
     scale it by a temperature contrast.
 
     A base depth of zero or less gives the limit of the profile as ``z_lab``
-    goes to zero: zero at the surface and one at any depth below it.
+    goes to zero: zero at the surface, that is at a depth of at most
+    ``SURFACE_DEPTH_TOLERANCE_M``, and one at any depth below it.
 
     Args:
         depth_m: Depth below the surface, in metres.
@@ -142,7 +143,7 @@ def ocean_erf_normalized(
     age_sec = np.maximum(age_myr, 0.0) * _SECONDS_PER_MYR
     a = 2.0 * np.sqrt(thermal_diffusivity_m2_per_s * np.maximum(age_sec, 1.0))
 
-    result = np.array(depth_m > 0, dtype=float)
+    result = np.array(depth_m > SURFACE_DEPTH_TOLERANCE_M, dtype=float)
     np.divide(erf(depth_m / a), erf(z_lab_m / a), out=result, where=z_lab_m > 0)
     return np.clip(result, 0.0, 1.0)
 
@@ -161,12 +162,13 @@ def continental_linear(depth_m: npt.ArrayLike, z_lab_m: npt.ArrayLike) -> np.nda
     Returns:
         The normalised temperature, clipped to the interval from zero to one.
         A base depth of zero or less gives the limit as ``z_lab`` goes to
-        zero: zero at the surface and one at any depth below it.
+        zero: zero at the surface, that is at a depth of at most
+        ``SURFACE_DEPTH_TOLERANCE_M``, and one at any depth below it.
     """
     depth_m, z_lab_m = np.broadcast_arrays(
         np.asarray(depth_m, dtype=float), np.asarray(z_lab_m, dtype=float)
     )
-    result = np.array(depth_m > 0, dtype=float)
+    result = np.array(depth_m > SURFACE_DEPTH_TOLERANCE_M, dtype=float)
     np.divide(depth_m, z_lab_m, out=result, where=z_lab_m > 0)
     return np.clip(result, 0.0, 1.0)
 
@@ -239,6 +241,13 @@ class OutputStrategy(ABC):
 
 # This floor keeps membership correction finite near a region boundary.
 MEMBERSHIP_FLOOR = 1e-3
+
+# The depth of a target node is (r_outer - |x|) * depth_scale, so a node on
+# the surface carries a round-off depth of order 1e-16 mesh units (about
+# 1e-9 m), with either sign. Depths at or below this tolerance count as the
+# surface. 1 mm is six orders of magnitude above that round-off and far
+# below any mesh spacing.
+SURFACE_DEPTH_TOLERANCE_M = 1e-3
 
 # Lithosphere thickness, in km, that every output assumes where no source point
 # is in range. A thickness of zero there means no layer.

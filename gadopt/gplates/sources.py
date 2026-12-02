@@ -225,14 +225,30 @@ class PointCloudSource(Source):
         return frozenset(self.producer.provides)
 
     def validate_age(self, age: float) -> None:
-        # Every rank holds the same plate model range.
+        """Check one age against the plate model and the producer.
+
+        An age within ``delta_t`` of the last one that every rank received is
+        served from the cache in ``prepare``, so it is accepted without asking
+        the producer. Otherwise a ``monotonic_backward`` producer rejects an
+        older age on every rank, and the producer's own check runs on rank
+        zero only.
+
+        Args:
+            age: Geological age, in millions of years before present.
+
+        Raises:
+            ValueError: If the age is outside the plate model range, older than
+                a ``monotonic_backward`` producer can reach, or rejected by the
+                producer.
+        """
         super().validate_age(age)
-        # G-ADOPT owns the last age that all ranks received. The gtrack producer
-        # stores its corresponding state on rank zero only. An age within
-        # delta_t of that one is served from the cache in ``prepare``.
+        if self._cached_age is not None and abs(age - self._cached_age) < self.delta_t:
+            return
+        # The producer holds its walk state on rank zero only, so this check
+        # uses the last age that every rank received.
         if (self.producer.monotonic_backward
                 and self._cached_age is not None
-                and age - self._cached_age >= self.delta_t):
+                and age > self._cached_age):
             raise ValueError(
                 f"Requested age {age:.2f} Ma is older than the last computed "
                 f"age ({self._cached_age:.2f} Ma). This producer is "
