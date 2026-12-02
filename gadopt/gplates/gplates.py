@@ -1,7 +1,6 @@
 import warnings
 from dataclasses import dataclass
 
-
 import firedrake as fd
 import numpy as np
 import pygplates
@@ -703,7 +702,8 @@ class GplatesScalarFunction(fd.Function):
     it onto the underlying Firedrake DoFs.
 
     Only scalar function spaces are supported — vector / tensor elements
-    raise at construction time.
+    raise at construction time. The connector must use the same communicator
+    as the mesh.
     """
 
     def __init__(

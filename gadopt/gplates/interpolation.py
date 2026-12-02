@@ -3,9 +3,9 @@
 The split between geometry and gathering is the design point here. Building a
 ``cKDTree`` over the source cloud and querying it for every target node costs
 far more than the weighted sum that follows, and that cost depends only on the
-1) source cloud, 2) target nodes, 3) config.
+source cloud, the target nodes and the configuration.
 ``SphericalKNNInterpolator.geometry`` therefore returns a dict of
-neighbor indices and weights that every output reading the same source at the
+neighbour indices and weights that every output reading the same source at the
 same age can reuse, and ``gather`` applies that geometry to one channel at a
 time. The source-side cache in ``Source.get_or_build_geometry`` is what actually
 holds the geometry between siblings; see ``gadopt.gplates.sources``.
@@ -27,30 +27,27 @@ __all__ = [
     "SphericalKNNInterpolator",
 ]
 
-# This angle gives the previous default unit-sphere chord width of 0.04.
+# The great-circle angle whose unit-sphere chord is 0.04, about 2.3 degrees.
 DEFAULT_GAUSSIAN_WIDTH_RAD = 2.0 * np.arcsin(0.04 / 2.0)
 
-# Numerical safety margin. Used to floor a radius before normalising,
-# to detect a chord distance close enough to zero to count as an exact
-# match, and to floor a divisor against division by zero.
-_EPSILON = 1e-10
+# Smallest radius used to project a point onto the unit sphere, in the units of
+# the coordinates, so that a point at the origin does not divide by zero.
+_MIN_RADIUS = 1e-10
 
+# Unit-sphere chord below which a target node counts as sitting on a source
+# point. It also floors the inverse-distance denominator.
+_MIN_CHORD = 1e-10
 
-# ---------------------------------------------------------------------------
-# Interpolation config
-# ---------------------------------------------------------------------------
 
 @dataclass(frozen=True)
 class InterpolationConfig:
-    """Configure spherical nearest-neighbor interpolation.
+    """Configure spherical nearest-neighbour interpolation.
 
     Both angles are given as great-circle angles on the sphere, in radians,
     because that is the unit a user can reason about: it is a distance along
     the surface, independent of the mesh radius. The interpolator converts them
     to unit-sphere chord lengths internally, since that is what ``cKDTree``
-    measures in three dimensions. The default ``gaussian_width_rad`` is the
-    angle whose chord is 0.04, which is the width this code used before the
-    angles became configurable.
+    measures in three dimensions.
 
     Args:
         kernel: Weighting kernel, either ``"idw"`` (inverse distance) or
@@ -125,10 +122,6 @@ def _angle_to_chord(angle: float) -> float:
     return 2.0 * np.sin(angle / 2.0)
 
 
-# ---------------------------------------------------------------------------
-# SphericalKNNInterpolator
-# ---------------------------------------------------------------------------
-
 class SphericalKNNInterpolator:
     """Build the interpolation geometry for a source cloud.
 
@@ -155,25 +148,26 @@ class SphericalKNNInterpolator:
         that source points reconstructed at one radius and mesh nodes sitting
         at another still compare by angular distance alone.
 
-        The returned dict carries no channel data, which is what makes it shareable
-        between every output reading this source.
+        The returned dict carries no channel data, which is what makes it
+        shareable between every output reading this source.
 
         Args:
             source_xyz: Source point coordinates, shape ``(n_source, 3)``.
             target_coords: Target node coordinates, shape ``(n_target, 3)``.
 
         Returns:
-            A dictionary with the neighbor indices ``idx``, the mask
-            ``outside_source_range``, and a ``k1`` flag. When ``k1`` is False the geometry also carries the normalised
-            ``weights``. Should be treated as read-only.
+            A dictionary with the neighbour indices ``idx``, the mask
+            ``outside_source_range``, and a ``k1`` flag. When ``k1`` is False
+            the geometry also carries the normalised ``weights``. Treat it as
+            read-only.
         """
         chord_threshold = _angle_to_chord(self.config.max_source_separation_rad)
 
         r_source = np.linalg.norm(source_xyz, axis=1)
-        unit_source = source_xyz / np.maximum(r_source[:, np.newaxis], _EPSILON)
+        unit_source = source_xyz / np.maximum(r_source[:, np.newaxis], _MIN_RADIUS)
 
         r_target = np.linalg.norm(target_coords, axis=1)
-        unit_target = target_coords / np.maximum(r_target[:, np.newaxis], _EPSILON)
+        unit_target = target_coords / np.maximum(r_target[:, np.newaxis], _MIN_RADIUS)
 
         tree = cKDTree(unit_source)
         k = min(self.config.neighbor_count, len(source_xyz))
@@ -198,10 +192,10 @@ class SphericalKNNInterpolator:
                 / (2 * gaussian_chord_width**2)
             )
         else:
-            weights = 1.0 / np.maximum(source_chord_distances, _EPSILON)
+            weights = 1.0 / np.maximum(source_chord_distances, _MIN_CHORD)
             # A target on a source point takes that point's value, instead of a
-            # weight of order 1 / _EPSILON that only nearly dominates the sum.
-            exact_match = source_chord_distances[:, 0] < _EPSILON
+            # weight of order 1 / _MIN_CHORD that only nearly dominates the sum.
+            exact_match = source_chord_distances[:, 0] < _MIN_CHORD
             weights[exact_match] = 0.0
             weights[exact_match, 0] = 1.0
 

@@ -33,10 +33,6 @@ from .sources import Source
 __all__ = ["ScalarFieldConnector"]
 
 
-# ---------------------------------------------------------------------------
-# ScalarFieldConnector
-# ---------------------------------------------------------------------------
-
 class ScalarFieldConnector:
     """Evaluate source channels as one time-dependent target field.
 
@@ -44,11 +40,12 @@ class ScalarFieldConnector:
     so a mismatched pair fails when the connector is built rather than with a
     ``KeyError`` on the first timestep.
 
-    Each evaluation drops a point cloud and a set of interpolation arrays that
-    are large and largely cyclic, and on a long reconstruction the automatic
-    collector lets them accumulate far enough to matter; collecting on a fixed
-    count keeps the high water mark down at a cost that is negligible next to
-    the kNN query.
+    The pyGPlates objects behind a gtrack producer form reference cycles
+    through their C++ wrappers, which only the cyclic garbage collector frees.
+    On a long reconstruction the automatic collector lets them accumulate far
+    enough to matter, so the connector collects on a fixed count of
+    evaluations. That keeps the memory high-water mark down at a cost that is
+    small next to one reconstruction step.
 
     Args:
         source: Source providing coordinates and channels.
@@ -90,7 +87,6 @@ class ScalarFieldConnector:
         self.output = output
         self.mesh = mesh or MeshConfig()
         self.interpolation = interpolation or InterpolationConfig()
-        # Equal interpolation configurations share cached geometry.
         self._interpolator = SphericalKNNInterpolator(self.interpolation)
         self.gc_collect_frequency = gc_collect_frequency
 
@@ -202,7 +198,13 @@ class ScalarFieldConnector:
         self._cached_result = result
         self._cached_coords_ref = weakref.ref(target_coords)
 
-    def _construct_cache_key(self, target_coords: np.ndarray):
+    def _construct_cache_key(self, target_coords: np.ndarray) -> tuple:
+        """Return the key of the geometry cache on the source.
+
+        The key holds the coordinate values, not the array identity, so
+        connectors that evaluate the same nodes through different arrays share
+        one geometry. Equal interpolation configurations compare equal.
+        """
         return (hash(target_coords.tobytes()), self.interpolation)
 
     # Computation
@@ -211,6 +213,15 @@ class ScalarFieldConnector:
         sources_dict: dict[str, np.ndarray],
         target_coords: np.ndarray,
     ) -> np.ndarray:
+        """Interpolate the required channels and apply the output.
+
+        Args:
+            sources_dict: Source arrays from ``Source.prepare``.
+            target_coords: Target node coordinates, shape ``(n_target, 3)``.
+
+        Returns:
+            The scalar field, one value per target node.
+        """
         source_xyz = sources_dict["xyz"]
         r_target = np.linalg.norm(target_coords, axis=1)
         channel_keys = sorted(self.output.requires)

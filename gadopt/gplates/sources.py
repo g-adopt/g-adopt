@@ -39,10 +39,6 @@ __all__ = [
 ]
 
 
-# ---------------------------------------------------------------------------
-# Source ABC
-# ---------------------------------------------------------------------------
-
 class Source(ABC):
     """Provide source coordinates and channels for one geological age.
 
@@ -101,7 +97,6 @@ class Source(ABC):
             Arrays keyed by channel name, including ``xyz``. The same object is
             returned to every consumer, so treat it as read-only.
         """
-        # The cache decision depends only on age and is identical on all ranks.
         if (self._cached_age is not None
                 and abs(self._cached_age - age) < self.delta_t):
             return self._cached_dict
@@ -162,9 +157,10 @@ class Source(ABC):
     def validate_age(self, age: float) -> None:
         """Check one age against the plate model range.
 
-        The connector calls this on every rank before collective source
-        preparation, so that a bad age fails everywhere at once. A subclass can
-        add checks of its own for a stateful producer.
+        The connector calls this on every rank before the collective source
+        preparation. The plate-model range is the same on every rank, so a
+        failure of this check raises on every rank. A subclass can add checks of
+        its own for a stateful producer.
 
         Args:
             age: Geological age, in millions of years before present.
@@ -184,22 +180,17 @@ class Source(ABC):
             )
 
 
-# ---------------------------------------------------------------------------
-# PointCloudSource
-# ---------------------------------------------------------------------------
-
 class PointCloudSource(Source):
     """Adapt a gtrack ``AgeCloudSource`` to the G-ADOPT source interface.
 
-    This is the only place gtrack is spoken to. The producer runs on rank zero
-    and every rank receives the same coordinates, channels, and validation
-    errors. Arrays are copied out of the returned cloud, because a producer is
-    free to reuse its internal storage between calls.
+    The producer runs on rank zero and every rank receives the same
+    coordinates and channels.
 
     A producer marked ``monotonic_backward`` walks forward in geological time,
-    towards decreasing age, and cannot rewind; asking for an older age than the
-    last one is rejected here, against the age G-ADOPT knows every rank
-    received, rather than against the producer's rank-zero state.
+    towards decreasing age, and cannot rewind. An age older than the last one
+    by ``delta_t`` or more is rejected on every rank, against the age that
+    every rank received, instead of against the producer's rank-zero state. The
+    producer's own age check runs on rank zero only.
 
     Args:
         producer: gtrack source satisfying the ``AgeCloudSource`` protocol.
@@ -248,15 +239,12 @@ class PointCloudSource(Source):
                 f"monotonic-backward — it walks forward in geological time, "
                 f"towards decreasing age — and cannot rewind."
             )
-        # The producer validates its own state, which lives on rank zero. The
-        # exception is raised there and left uncaught, as everywhere else in
-        # G-ADOPT; an invalid age is a user error that ends the job.
         if self._is_root:
             self.producer.validate_age(age)
 
     def _compute_sources(self, age: float) -> dict[str, np.ndarray]:
         cloud = self.producer.at_age(age)
-        # Copy each array because the producer can reuse its internal storage.
+        # The producer can reuse its internal storage between calls.
         return {
             "xyz": cloud.xyz.copy(),
             **{k: cloud.get_property(k).copy() for k in self.producer.provides},
