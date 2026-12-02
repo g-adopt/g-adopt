@@ -18,17 +18,27 @@ from .meta import RUNS
 
 CASE_DIR = Path(__file__).parent
 
-# Tolerances against the reference, which another machine and pyGPlates build
-# produced. The integrals use a relative tolerance, with an absolute floor for
-# the surface integral of the lithosphere geotherm, which is zero. The extrema
-# lie in [0, 1] and use an absolute tolerance: the polygon geotherm minimum is
-# one minus the largest membership, about 4e-8, and can move by a large
-# fraction of itself between builds.
+# expected.pkl was made on one machine, and CI runs on another with its own
+# builds of pyGPlates, gtrack and SciPy. Small differences in the reconstructed
+# point positions move the volume and surface integrals, so they are compared
+# with a relative tolerance. The value 1e-3 is a choice, not a measured spread.
 INTEGRAL_RTOL = 1e-3
+
+# A relative tolerance cannot pass a value of exactly zero. The geotherm is
+# zero at the surface, so its surface integral is zero, and the integrals also
+# get this absolute floor.
 INTEGRAL_ATOL = 1e-9
+
+# The minimum and maximum lie between 0 and 1 and are almost all exactly 0 or
+# 1. The exception is the polygon geotherm minimum, about 4e-8: it is one minus
+# the largest membership, and the Gaussian average never gives a membership of
+# exactly 1. A relative tolerance on a number that small has no meaning, so the
+# extrema are compared with an absolute tolerance.
 EXTREMA_ATOL = 1e-5
-# The two-rank and serial steps run on one machine, with the same source cloud
-# broadcast to every rank, so only the order of the reductions differs.
+
+# The two-rank and serial steps run on the same machine and receive the same
+# broadcast point cloud. Only the order of the sums differs, so they must agree
+# to round-off.
 PARTITION_RTOL = 1e-10
 
 

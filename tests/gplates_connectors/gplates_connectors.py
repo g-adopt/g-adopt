@@ -33,6 +33,7 @@ import h5py
 import numpy as np
 from mpi4py import MPI
 
+from gadopt import ParameterLog
 from gadopt.gplates import (
     GplatesScalarFunction,
     LithosphereConnectorFactory,
@@ -165,18 +166,13 @@ def reduce(f):
     )
 
 
-def run(source):
-    """Walk both fields of one source through TEST_AGES.
+def run(source, mesh):
+    """Walk both fields of one source through TEST_AGES on ``mesh``.
 
     Returns:
       Rows of (field name, age, volume, surface, minimum, maximum).
     """
-    # One rank downloads the reconstruction, so two ranks never extract it into
-    # the same directory at once.
-    files = None
-    if MPI.COMM_WORLD.rank == 0:
-        files = ensure_reconstruction("Muller 2022 SE v1.2", GPLATES_GLOBAL)
-    files = MPI.COMM_WORLD.bcast(files, root=0)
+    files = ensure_reconstruction("Muller 2022 SE v1.2", GPLATES_GLOBAL)
 
     plate_model = pyGplatesConnector(
         rotation_filenames=files["rotation_filenames"],
@@ -199,7 +195,7 @@ def run(source):
     factory.create_indicator_output()
     factory.create_geotherm_output()
 
-    Q = fd.FunctionSpace(make_mesh(), "CG", 1)
+    Q = fd.FunctionSpace(mesh, "CG", 1)
     fields = {
         "indicator": GplatesScalarFunction(Q, indicator_connector=factory.indicator),
         "geotherm": GplatesScalarFunction(Q, indicator_connector=factory.geotherm),
@@ -214,20 +210,15 @@ def run(source):
     return rows
 
 
-def write(rows, path):
-    """Write the rows as whitespace-separated columns under a header line."""
-    with open(path, "w") as f:
-        f.write("field age volume surface min max\n")
-        for name, age, *values in rows:
-            f.write(f"{name} {age} " + " ".join(f"{v:.12e}" for v in values) + "\n")
-
-
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source", choices=["lithosphere", "polygon"], required=True)
     parser.add_argument("--output", required=True)
     args = parser.parse_args()
 
-    rows = run(args.source)
-    if MPI.COMM_WORLD.rank == 0:
-        write(rows, args.output)
+    mesh = make_mesh()
+    plog = ParameterLog(args.output, mesh)
+    plog.log_str("field age volume surface min max")
+    for name, age, *values in run(args.source, mesh):
+        plog.log_str(f"{name} {age} " + " ".join(f"{v:.12e}" for v in values))
+    plog.close()
