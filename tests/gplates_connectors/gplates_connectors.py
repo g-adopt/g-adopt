@@ -5,9 +5,10 @@ wraps it in a PointCloudSource, and pairs it with the indicator and geotherm
 outputs of the matching factory. Both fields are evaluated through
 GplatesScalarFunction at each age in TEST_AGES.
 
-The mesh is an icosahedral surface mesh of the sphere extruded radially into
-six layers of different thickness: thin layers near the surface, where the
-lithosphere is, and thick layers deeper down (see LAYER_HEIGHTS).
+The mesh is a cubed-sphere surface mesh with degree-2 coordinates, extruded
+radially into six layers of different thickness: thin layers near the surface,
+where the lithosphere is, and thick layers deeper down (see LAYER_HEIGHTS).
+The fields live on CG2. This is the mesh and space the gplates demos use.
 
 Both fields read the same source, and the lithosphere producer can only step
 forward in geological time, towards younger ages. The script therefore moves
@@ -74,14 +75,14 @@ TEST_AGES = (100, 50, 0)
 # below the surface.
 #
 # The layers are thin near the surface so that several nodes fall inside the
-# lithosphere. From the surface down, the nodes sit at depths of 0, 0.01, 0.03,
-# 0.07, 0.15, 0.40 and 1.0 units, that is 0, 29, 87, 202, 434, 1156 and
-# 2890 km. The base of the lithosphere, from 0 km at a ridge to about 200 km
-# under a craton, falls between these nodes and moves as the plates move, so
-# the integrals change with age. With four uniform layers of 0.25 units
-# (722 km), the surface node would be the only node inside the lithosphere: the
-# indicator would be 1 there and 0 at every node below it at every age, and the
-# test could not detect a change in the reconstruction.
+# lithosphere. With the CG2 node in the middle of each layer, the nodes from
+# the surface down sit at 0, 14, 29, 58, 87, 145, 202, 318, 434, 795, 1156,
+# 2023 and 2890 km depth. The base of the lithosphere, from 0 km at a ridge to
+# about 200 km under a craton, falls between these nodes and moves as the
+# plates move, so the integrals change with age. With four uniform layers of
+# 0.25 units, the first node below the surface would be 361 km deep: the
+# indicator would be 1 at the surface and 0 at every node below it at every
+# age, and the test could not detect a change in the reconstruction.
 LAYER_HEIGHTS = (0.60, 0.25, 0.08, 0.04, 0.02, 0.01)
 
 
@@ -106,8 +107,8 @@ def load_continental_data():
 
 
 def make_mesh():
-    """Return the extruded mesh: 162 surface vertices on 7 levels, 1134 CG1 nodes."""
-    mesh2d = fd.IcosahedralSphereMesh(radius=1.208, refinement_level=2, degree=1)
+    """Return the extruded mesh: 386 CG2 nodes on each of 13 levels, 5018 in all."""
+    mesh2d = fd.CubedSphereMesh(radius=1.208, refinement_level=2, degree=2)
     mesh = fd.ExtrudedMesh(
         mesh2d,
         layers=len(LAYER_HEIGHTS),
@@ -195,7 +196,7 @@ def run(source, mesh):
     factory.create_indicator_output()
     factory.create_geotherm_output()
 
-    Q = fd.FunctionSpace(mesh, "CG", 1)
+    Q = fd.FunctionSpace(mesh, "CG", 2)
     fields = {
         "indicator": GplatesScalarFunction(Q, indicator_connector=factory.indicator),
         "geotherm": GplatesScalarFunction(Q, indicator_connector=factory.geotherm),
