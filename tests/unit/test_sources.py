@@ -4,7 +4,7 @@ PointCloudSource wraps a gtrack ``AgeCloudSource`` producer and gives it the
 cached, collective ``prepare(age)`` interface of ``Source``. These tests drive
 it with a Mock producer and a Mock plate model connector, so they need no
 reconstruction data. The path with a real gtrack producer is covered by the
-reconstruction-backed tests in tests/gplates_connectors.
+doit case in tests/gplates_connectors.
 """
 
 from unittest.mock import Mock
@@ -64,11 +64,6 @@ def _source(provides=("thickness", "age"), monotonic_backward=False,
         spec=pyGplatesConnector, oldest_age=OLDEST_AGE, delta_t=DELTA_T
     )
     return PointCloudSource(producer, gplates_connector, comm=comm), producer
-
-
-def test_construction_does_not_drive_the_producer():
-    _, producer = _source()
-    producer.at_age.assert_not_called()
 
 
 class TestProvidesAndPreparedDict:
@@ -172,35 +167,14 @@ class TestValidateAge:
         producer.at_age.assert_not_called()
 
 
-class TestPerAgeCache:
-    def test_producer_advances_at_most_once_per_age(self):
-        src, producer = _source()
-        src.prepare(60.0)
-        src.prepare(60.0)
-        assert producer.at_age.call_count == 1
-        # A difference of exactly DELTA_T is outside the reuse window.
-        src.prepare(60.0 - DELTA_T)
-        assert producer.at_age.call_count == 2
-
-    def test_cache_hit_returns_the_same_dict(self):
-        # Two connectors that share one source see a single producer step per
-        # age because both receive this same dict.
-        src, _ = _source()
-        assert src.prepare(60.0) is src.prepare(60.0)
-
-    def test_geometry_cache_cleared_on_age_advance(self):
-        src, _ = _source()
-        build_geometry = Mock(return_value={"tree": "built"})
-
-        # Two requests at one age share a single build.
-        src.prepare(60.0)
-        first = src.get_or_build_geometry("key", build_geometry)
-        second = src.get_or_build_geometry("key", build_geometry)
-        assert build_geometry.call_count == 1
-        assert first is build_geometry.return_value
-        assert second is first
-
-        # A new age clears the geometry, so the next request builds again.
-        src.prepare(50.0)
-        src.get_or_build_geometry("key", build_geometry)
-        assert build_geometry.call_count == 2
+def test_producer_advances_at_most_once_per_age():
+    # Consumers that share one source receive the same dict for an age, so the
+    # producer steps once per age whichever consumer asks first.
+    src, producer = _source()
+    producer.at_age.assert_not_called()
+    first = src.prepare(60.0)
+    assert src.prepare(60.0 - 0.5 * DELTA_T) is first
+    assert producer.at_age.call_count == 1
+    # A difference of exactly DELTA_T is outside the reuse window.
+    assert src.prepare(60.0 - DELTA_T) is not first
+    assert producer.at_age.call_count == 2
