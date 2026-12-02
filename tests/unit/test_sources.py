@@ -120,7 +120,23 @@ class TestValidateAge:
             src.validate_age(age)
 
     def test_forward_only_floor_for_monotonic_producer(self):
-        src, _ = _source(monotonic_backward=True)
+        src, producer = _source(monotonic_backward=True)
+        # Like the gtrack lithosphere source, the producer rejects any age older
+        # than the last one it served, with no reuse window.
+        served = []
+        cloud = producer.at_age.return_value
+
+        def at_age(age):
+            served.append(age)
+            return cloud
+
+        def validate_age(age):
+            if served and age > served[-1]:
+                raise ValueError("older than the last walked age")
+
+        producer.at_age.side_effect = at_age
+        producer.validate_age.side_effect = validate_age
+
         # Before the first prepare, any age inside the plate model is allowed.
         src.validate_age(90.0)
         src.prepare(50.0)

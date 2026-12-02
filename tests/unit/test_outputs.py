@@ -81,9 +81,21 @@ def test_continental_linear():
 )
 def test_zero_base_depth_is_the_thin_layer_limit(profile):
     # No layer: surface temperature at the surface, mantle temperature below.
-    depth = np.array([0.0, 5e3, 50e3, 500e3])
-    np.testing.assert_array_equal(profile(depth, np.zeros(4)), [0.0, 1.0, 1.0, 1.0])
-    np.testing.assert_allclose(profile(depth, np.full(4, 1.0)), [0.0, 1.0, 1.0, 1.0])
+    # The second node is a surface node one rounding step inside r_outer,
+    # converted to metres the way the outputs do it.
+    surface_round_off = (MESH.r_outer - np.nextafter(MESH.r_outer, 0.0)) * MESH.depth_scale * 1e3
+    depth = np.array([0.0, surface_round_off, 5e3, 50e3, 500e3])
+    expected = [0.0, 0.0, 1.0, 1.0, 1.0]
+    np.testing.assert_array_equal(profile(depth, np.zeros(5)), expected)
+    np.testing.assert_allclose(profile(depth, np.full(5, 1.0)), expected, atol=1e-8)
+
+
+def test_zero_fallback_geotherm_is_zero_at_a_round_off_surface_node():
+    r_target = np.array([np.nextafter(MESH.r_outer, 0.0), MESH.r_outer])
+    result = LinearGeotherm(fallback_thickness_km=0.0).compute(
+        {"thickness": np.full(2, 100.0)}, r_target, np.ones(2, bool), MESH
+    )
+    np.testing.assert_array_equal(result, 0.0)
 
 
 # ---------------------------------------------------------------------------
