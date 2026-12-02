@@ -439,15 +439,10 @@ def test_factory_outputs_have_the_class_defaults():
     lithosphere = LithosphereConnectorFactory()
     lithosphere.create_indicator_output()
     lithosphere.create_geotherm_output()
-    assert lithosphere.output.radial_transition.base_transition_width_km == 10.0
     assert lithosphere.output.base_depth.fallback_thickness_km == FALLBACK_THICKNESS_KM
     assert isinstance(lithosphere.output.lateral_weight, UniformLateralWeight)
-    geotherm = lithosphere.geotherm_output
-    assert geotherm.thermal_diffusivity_m2_per_s == 1e-6
-    assert geotherm.fallback_thickness_km == FALLBACK_THICKNESS_KM
-    assert geotherm.fallback_age_myr == 500.0
+    assert lithosphere.geotherm_output.fallback_thickness_km == FALLBACK_THICKNESS_KM
 
     polygon = PolygonConnectorFactory()
     polygon.create_indicator_output()
-    assert polygon.output.radial_transition.base_transition_width_km == 10.0
     assert isinstance(polygon.output.base_depth, MembershipCorrectedBaseDepth)

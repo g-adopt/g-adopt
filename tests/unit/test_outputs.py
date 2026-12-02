@@ -88,6 +88,9 @@ def test_zero_base_depth_is_the_thin_layer_limit(profile):
     expected = [0.0, 0.0, 1.0, 1.0, 1.0]
     np.testing.assert_array_equal(profile(depth, np.zeros(5)), expected)
     np.testing.assert_allclose(profile(depth, np.full(5, 1.0)), expected, atol=1e-8)
+    # A base depth far below the tolerance must not turn the round-off depth
+    # into a full plate depth.
+    np.testing.assert_array_equal(profile(depth[:2], np.full(2, 1e-9)), 0.0)
 
 
 def test_zero_fallback_geotherm_is_zero_at_a_round_off_surface_node():
@@ -102,7 +105,7 @@ def test_zero_fallback_geotherm_is_zero_at_a_round_off_surface_node():
 # radial_quintic_step
 # ---------------------------------------------------------------------------
 
-class TestRadialQuinticTransition:
+class TestRadialQuinticStep:
     """Test the limits and smoothness of the radial transition.
 
     The result is one above the base and zero below the transition band.
