@@ -138,8 +138,6 @@ class Source(ABC):
             self._interp_geometry_cache[key] = geometry
         return geometry
 
-    # Time delegates
-
     def ndtime2age(self, ndtime: float) -> float:
         return self.gplates_connector.ndtime2age(ndtime)
 

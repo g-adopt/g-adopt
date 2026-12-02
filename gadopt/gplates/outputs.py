@@ -104,7 +104,6 @@ def _require_non_negative(name: str, value: float) -> None:
         raise ValueError(f"{name} must be non-negative, got {value}")
 
 
-# Geotherm functions (used by HalfSpaceCoolingGeotherm / LinearGeotherm)
 def ocean_erf_normalized(
     depth_m: npt.ArrayLike,
     z_lab_m: npt.ArrayLike,
@@ -173,7 +172,6 @@ def continental_linear(depth_m: npt.ArrayLike, z_lab_m: npt.ArrayLike) -> np.nda
     return np.clip(result, 0.0, 1.0)
 
 
-# Shared radial primitive (used by every indicator output)
 def radial_quintic_step(
     r_target: npt.ArrayLike, base_r: npt.ArrayLike, width_nondim: float
 ) -> np.ndarray:
@@ -201,7 +199,6 @@ def radial_quintic_step(
     return t * t * t * (t * (6.0 * t - 15.0) + 10.0)
 
 
-# OutputStrategy ABC
 class OutputStrategy(ABC):
     """Map interpolated source channels to a target field.
 
@@ -249,8 +246,8 @@ MEMBERSHIP_FLOOR = 1e-3
 # below any mesh spacing.
 SURFACE_DEPTH_TOLERANCE_M = 1e-3
 
-# Lithosphere thickness, in km, that every output assumes where no source point
-# is in range. A thickness of zero there means no layer.
+# Lithosphere thickness, in km, that the unbounded outputs assume where no
+# source point is in range. A thickness of zero there means no layer.
 FALLBACK_THICKNESS_KM = 100.0
 
 
@@ -620,10 +617,10 @@ class GlobalLayerIndicator(LayerIndicator):
 
     A preset over ``LayerIndicator`` for the unbounded case: the gtrack
     lithosphere cloud with its oceanic and continental points, or any layer
-    present everywhere and varying only in thickness.
-    The ``thickness`` channel is required whether or not the base depth is
-    actually read from it, so that swapping ``fixed_base_depth_km`` on and off
-    does not change what the paired source must provide.
+    present everywhere and varying only in thickness. The ``thickness`` channel
+    is required whether or not the base depth is read from it, so that
+    swapping ``fixed_base_depth_km`` on and off does not change what the paired
+    source must provide.
 
     Args:
         base_transition_width_km: Width of the radial transition, in
@@ -712,9 +709,9 @@ class HalfSpaceCoolingGeotherm(OutputStrategy):
     The output for a source whose points carry a material age, such as the
     gtrack lithosphere cloud, where oceanic points carry their seafloor age and
     continental points a fixed old age. Where the source cloud has no point in
-    range, the profile is
-    that of a default plate with the fallback thickness and age. A fallback
-    thickness of zero gives mantle temperature below the surface.
+    range, the profile is that of a default plate with the fallback thickness
+    and age. A fallback thickness of zero gives mantle temperature below the
+    surface.
 
     Args:
         thermal_diffusivity_m2_per_s: Thermal diffusivity, in square metres per
