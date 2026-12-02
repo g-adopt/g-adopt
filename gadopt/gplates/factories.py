@@ -11,7 +11,8 @@ remember.
 ``ConnectorFactory`` is the general form: give it the classes to use, or assign
 the objects directly. ``LithosphereConnectorFactory`` and
 ``PolygonConnectorFactory`` are presets that fix those classes for the global
-and bounded cases and narrow the signatures to the arguments that apply.
+and bounded cases. The ``create_*`` methods forward their arguments to those
+classes, which hold the defaults.
 
 Every slot is write-once, and the connectors are cached properties. Reassigning
 a source after a connector exists would leave the two disagreeing about which
@@ -20,20 +21,17 @@ points they read, so the factory refuses instead.
 
 from mpi4py import MPI
 from typing import TYPE_CHECKING
-from collections.abc import Callable
 from functools import cached_property
 
 from .connectors import ScalarFieldConnector
 from .interpolation import InterpolationConfig
 from .outputs import (
     HalfSpaceCoolingGeotherm,
-    LateralWeight,
     BoundedLinearGeotherm,
     MeshConfig,
     OutputStrategy,
     BoundedLayerIndicator,
     GlobalLayerIndicator,
-    UniformLateralWeight,
 )
 from .sources import PointCloudSource, Source
 
@@ -243,9 +241,9 @@ class LithosphereConnectorFactory(ConnectorFactory):
     """Create connectors for a global lithosphere source.
 
     Fixes the classes to ``PointCloudSource``, ``GlobalLayerIndicator`` and
-    ``HalfSpaceCoolingGeotherm``, which is the combination for oceanic
-    lithosphere: present everywhere, with plate age driving the thermal
-    structure.
+    ``HalfSpaceCoolingGeotherm``. ``create_indicator_output`` and
+    ``create_geotherm_output`` take the keyword arguments of the two output
+    classes.
 
     Args:
         mesh: ``MeshConfig`` forwarded to every ``ScalarFieldConnector`` this
@@ -288,72 +286,15 @@ class LithosphereConnectorFactory(ConnectorFactory):
         """
         super().create_source(producer, gplates_connector, comm=comm)
 
-    def create_indicator_output(
-        self,
-        base_transition_width_km: float = 10.0,
-        *,
-        fixed_base_depth_km: float | None = None,
-        fallback_thickness_km: float = 100.0,
-        lateral_weight: LateralWeight | None = None,
-    ):
-        """Create the indicator output as a global layer indicator.
-
-        Args:
-            base_transition_width_km: Width of the radial transition, in
-                kilometres.
-            fixed_base_depth_km: One base depth for all target nodes, in
-                kilometres. If None, the ``thickness`` channel sets each base
-                depth.
-            lateral_weight: Lateral-weight strategy. Defaults to
-                ``UniformLateralWeight``, which returns one at every target
-                node.
-            fallback_thickness_km: Thickness used outside the source range, in
-                kilometres.
-
-        Examples:
-            >>> factory.create_indicator_output(lateral_weight=SourceLateralWeight())
-        """
-        if lateral_weight is None:
-            lateral_weight = UniformLateralWeight()
-        super().create_indicator_output(
-            base_transition_width_km=base_transition_width_km,
-            fixed_base_depth_km=fixed_base_depth_km,
-            fallback_thickness_km=fallback_thickness_km,
-            lateral_weight=lateral_weight,
-        )
-
-    def create_geotherm_output(
-        self,
-        thermal_diffusivity_m2_per_s: float = 1e-6,
-        fallback_thickness_km: float = 100.0,
-        fallback_age_myr: float = 500.0,
-        geotherm: Callable | None = None,
-    ):
-        """Create the geotherm output as a half-space cooling geotherm.
-
-        Args:
-            thermal_diffusivity_m2_per_s: Thermal diffusivity, in square metres
-                per second.
-            fallback_thickness_km: Thickness used outside the source range, in
-                kilometres.
-            fallback_age_myr: Material age used outside the source range, in
-                millions of years.
-            geotherm: Profile function. Defaults to ``ocean_erf_normalized``.
-        """
-        super().create_geotherm_output(
-            thermal_diffusivity_m2_per_s=thermal_diffusivity_m2_per_s,
-            fallback_thickness_km=fallback_thickness_km,
-            fallback_age_myr=fallback_age_myr,
-            geotherm=geotherm,
-        )
-
 
 class PolygonConnectorFactory(ConnectorFactory):
     """Create connectors for a bounded polygon source.
 
     Fixes the classes to ``PointCloudSource``, ``BoundedLayerIndicator`` and
     ``BoundedLinearGeotherm``, which is the combination for a layer confined to
-    polygons, such as continental lithosphere.
+    polygons, such as continental lithosphere. ``create_indicator_output`` and
+    ``create_geotherm_output`` take the keyword arguments of the two output
+    classes.
 
     Args:
         mesh: ``MeshConfig`` forwarded to every ``ScalarFieldConnector`` this
@@ -395,36 +336,3 @@ class PolygonConnectorFactory(ConnectorFactory):
             comm: MPI communicator for the source broadcast.
         """
         super().create_source(producer, gplates_connector, comm=comm)
-
-    def create_indicator_output(
-        self,
-        base_transition_width_km: float = 10.0,
-        *,
-        fixed_base_depth_km: float | None = None,
-    ):
-        """Create the indicator output as a bounded layer indicator.
-
-        Args:
-            base_transition_width_km: Width of the radial transition, in
-                kilometres.
-            fixed_base_depth_km: One base depth for all target nodes, in
-                kilometres. If None, the membership-corrected thickness sets
-                each base depth.
-        """
-        super().create_indicator_output(
-            base_transition_width_km=base_transition_width_km,
-            fixed_base_depth_km=fixed_base_depth_km,
-        )
-
-    def create_geotherm_output(
-        self,
-        geotherm: Callable | None = None,
-    ):
-        """Create the geotherm output as a bounded linear geotherm.
-
-        Args:
-            geotherm: Profile function. Defaults to ``continental_linear``.
-        """
-        super().create_geotherm_output(
-            geotherm=geotherm,
-        )

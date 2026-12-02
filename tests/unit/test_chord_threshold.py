@@ -21,6 +21,7 @@ from gadopt.gplates import (
 from gadopt.gplates.interpolation import (
     DEFAULT_GAUSSIAN_WIDTH_RAD,
     _angle_to_chord,
+    gather,
 )
 
 
@@ -182,6 +183,42 @@ class TestGaussianWidthConversion:
     def test_width_more_than_pi_is_rejected(self):
         with pytest.raises(ValueError, match="at most pi radians"):
             InterpolationConfig(gaussian_width_rad=np.pi + 1e-9)
+
+
+class TestKernelWeights:
+    """Check the kernel weights at the edges of their range."""
+
+    # Two source points at the pole and at 0.05 rad from it, with distinct values.
+    SOURCE = np.array([NORTH_POLE, point_at_angle(-0.05)])
+    VALUES = np.array([100.0, 20.0])
+
+    def interpolate(self, kernel, thetas, **config):
+        interpolator = SphericalKNNInterpolator(
+            InterpolationConfig(kernel=kernel, neighbor_count=2, **config)
+        )
+        targets = np.array([point_at_angle(t) for t in thetas])
+        return gather(interpolator.geometry(self.SOURCE, targets), self.VALUES)
+
+    def test_gaussian_weights_sum_to_one_far_from_the_cloud(self):
+        # The default width is about 0.04 rad, so the unnormalised Gaussian
+        # weights at 0.3 and 0.4 rad underflow towards zero.
+        constant = SphericalKNNInterpolator(
+            InterpolationConfig(neighbor_count=2, max_source_separation_rad=0.5)
+        )
+        targets = np.array([point_at_angle(t) for t in (0.3, 0.4)])
+        result = gather(constant.geometry(self.SOURCE, targets), np.full(2, 100.0))
+        np.testing.assert_allclose(result, 100.0, rtol=1e-12)
+
+    def test_gaussian_is_continuous_at_a_source_point(self):
+        # The field has a slope of order 1e3 per radian here, so a step of
+        # 1e-6 rad moves it by about 1e-3.
+        on_point, near_point = self.interpolate("gaussian", [0.0, 1e-6])
+        assert abs(on_point - near_point) < 1e-2
+        assert on_point < self.VALUES[0]
+
+    def test_idw_takes_the_value_of_a_coincident_source_point(self):
+        (on_point,) = self.interpolate("idw", [0.0])
+        assert on_point == self.VALUES[0]
 
 
 # ---------------------------------------------------------------------------

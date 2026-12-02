@@ -36,12 +36,12 @@ from gadopt.gplates import (
     GlobalLayerIndicator,
     ConnectorFactory,
     LithosphereConnectorFactory,
+    OutputStrategy,
     PolygonConnectorFactory,
 )
 # Not part of the public gadopt.gplates API, so imported from the modules
 # that define them.
 from gadopt.gplates.outputs import MEMBERSHIP_FLOOR
-from gadopt.gplates.interpolation import gather
 
 
 # ---------------------------------------------------------------------------
@@ -109,6 +109,26 @@ class TestRequiresProvidesContract:
         src = _DummySource({"thickness", "membership"})
         with pytest.raises(ValueError, match="age"):
             ScalarFieldConnector(src, HalfSpaceCoolingGeotherm())
+
+
+@pytest.mark.parametrize(
+    "factory_class, indicator_class, geotherm_class",
+    [
+        (LithosphereConnectorFactory, GlobalLayerIndicator, HalfSpaceCoolingGeotherm),
+        (PolygonConnectorFactory, BoundedLayerIndicator, BoundedLinearGeotherm),
+    ],
+    ids=["lithosphere", "polygon"],
+)
+def test_factory_outputs_take_the_class_defaults(factory_class, indicator_class, geotherm_class):
+    factory = factory_class()
+    factory.create_indicator_output()
+    factory.create_geotherm_output()
+
+    def settings(obj):
+        return {k: getattr(v, "__dict__", v) for k, v in vars(obj).items()}
+
+    assert settings(factory.output) == settings(indicator_class())
+    assert settings(factory.geotherm_output) == settings(geotherm_class())
 
 
 class TestConnectorConstruction:
@@ -524,23 +544,20 @@ class TestGeometrySharing:
         conn.get_indicator(target, src.age2ndtime(20.0))
         assert self.mock_tree.call_count == 2
 
-    def test_gather_matches_hand_computed(self):
-        # The gathered channel must equal the explicit weighted sum.
-        src = _DataSource()
-        cfg = InterpolationConfig()
-        target = _target_coords()
-        conn = ScalarFieldConnector(src, GlobalLayerIndicator(), interpolation=cfg)
 
-        source_dict = src.prepare(50.0)
-        bundle = conn._interpolator.geometry(source_dict["xyz"], target)
-        prop = source_dict["thickness"]
-        gathered = gather(bundle, prop)
+def test_empty_cloud_leaves_every_node_to_the_output():
+    # With no source point, the output receives zeros for each channel it
+    # requires and an outside_source_range mask that is True everywhere.
+    src = _DataSource()
+    src._fixed = {"xyz": np.empty((0, 3)), "thickness": np.empty(0), "membership": np.empty(0)}
+    output = Mock(spec=OutputStrategy, requires=frozenset({"thickness"}))
+    target = _target_coords()
+    result = ScalarFieldConnector(src, output).get_indicator(target, src.age2ndtime(50.0))
 
-        idx = bundle["idx"]
-        weights = bundle["weights"]
-        expected = np.sum(weights * prop[idx], axis=1)
-        expected[bundle["exact_match"]] = prop[idx[bundle["exact_match"], 0]]
-        np.testing.assert_array_equal(gathered, expected)
+    (interpolated, _, outside_source_range, _), _ = output.compute.call_args
+    np.testing.assert_array_equal(interpolated["thickness"], np.zeros(len(target)))
+    assert outside_source_range.all()
+    assert result is output.compute.return_value
 
 
 # ---------------------------------------------------------------------------
@@ -550,8 +567,7 @@ class TestGeometrySharing:
 @pytest.fixture(scope="module")
 def tiny_mesh():
     """Create a small mesh for the Firedrake connector tests."""
-    mesh2d = fd.IcosahedralSphereMesh(radius=1.208, refinement_level=1, degree=1)
-    return fd.ExtrudedMesh(mesh2d, layers=2, layer_height=0.5, extrusion_type="radial")
+    return fd.UnitIntervalMesh(1)
 
 
 class TestGplatesScalarFunctionSpaceCheck:
@@ -562,9 +578,11 @@ class TestGplatesScalarFunctionSpaceCheck:
         with pytest.raises(TypeError, match="scalar function space"):
             GplatesScalarFunction(V, indicator_connector=conn)
 
-    def test_scalar_space_accepted(self, tiny_mesh):
-        Q = fd.FunctionSpace(tiny_mesh, "CG", 1)
-        src = _DummySource({"thickness"})
-        conn = ScalarFieldConnector(src, GlobalLayerIndicator())
-        # Construction does not request data from the mock source.
-        GplatesScalarFunction(Q, indicator_connector=conn)
+    def test_different_communicator_rejected(self, tiny_mesh):
+        # One rank cannot hold two communicators with different processes, so
+        # a Mock communicator reports the comparison result.
+        comm = Mock(spec=MPI.Comm, rank=0)
+        comm.Compare.return_value = MPI.UNEQUAL
+        conn = ScalarFieldConnector(_DummySource({"thickness"}, comm=comm), GlobalLayerIndicator())
+        with pytest.raises(ValueError, match="different communicators"):
+            GplatesScalarFunction(fd.FunctionSpace(tiny_mesh, "CG", 1), indicator_connector=conn)

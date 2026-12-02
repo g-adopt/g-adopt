@@ -100,9 +100,8 @@ def ocean_erf_normalized(
     surface and one at the base, whatever the plate age, so the caller can
     scale it by a temperature contrast.
 
-    Very young lithosphere makes that denominator approach zero and the ratio
-    numerically useless, so below a small threshold the function falls back to
-    the linear profile the erf ratio tends towards anyway.
+    A base depth of zero or less gives the limit of the profile as ``z_lab``
+    goes to zero: zero at the surface and one at any depth below it.
 
     Args:
         depth_m: Depth below the surface, in metres.
@@ -115,17 +114,17 @@ def ocean_erf_normalized(
     Returns:
         The normalised temperature, clipped to the interval from zero to one.
     """
-    depth_m = np.asarray(depth_m, dtype=float)
-    z_lab_m = np.asarray(z_lab_m, dtype=float)
-    age_myr = np.asarray(age_myr, dtype=float)
+    depth_m, z_lab_m, age_myr = np.broadcast_arrays(
+        np.asarray(depth_m, dtype=float),
+        np.asarray(z_lab_m, dtype=float),
+        np.asarray(age_myr, dtype=float),
+    )
 
     age_sec = np.maximum(age_myr, 0.0) * 3.15576e13
     a = 2.0 * np.sqrt(thermal_diffusivity_m2_per_s * np.maximum(age_sec, 1.0))
 
-    result = np.zeros_like(depth_m)
-    np.divide(depth_m, z_lab_m, result, where=z_lab_m > 0)
-    erf_zlab = erf(z_lab_m / a)
-    np.divide(erf(depth_m / a), erf_zlab, result, where=erf_zlab > 1e-10)
+    result = np.array(depth_m > 0, dtype=float)
+    np.divide(erf(depth_m / a), erf(z_lab_m / a), out=result, where=z_lab_m > 0)
     return np.clip(result, 0.0, 1.0)
 
 
@@ -142,12 +141,15 @@ def continental_linear(depth_m: npt.ArrayLike, z_lab_m: npt.ArrayLike) -> np.nda
 
     Returns:
         The normalised temperature, clipped to the interval from zero to one.
-        Nodes with a non-positive base depth return zero.
+        A base depth of zero or less gives the limit as ``z_lab`` goes to
+        zero: zero at the surface and one at any depth below it.
     """
-    depth_m = np.asarray(depth_m, dtype=float)
-    z_lab_m = np.asarray(z_lab_m, dtype=float)
-    result = np.zeros_like(depth_m)
-    return np.clip(np.divide(depth_m, z_lab_m, where=z_lab_m > 0, out=result), 0.0, 1.0)
+    depth_m, z_lab_m = np.broadcast_arrays(
+        np.asarray(depth_m, dtype=float), np.asarray(z_lab_m, dtype=float)
+    )
+    result = np.array(depth_m > 0, dtype=float)
+    np.divide(depth_m, z_lab_m, out=result, where=z_lab_m > 0)
+    return np.clip(result, 0.0, 1.0)
 
 
 # Shared radial primitive (used by every indicator output)
@@ -218,6 +220,10 @@ class OutputStrategy(ABC):
 
 # This floor keeps membership correction finite near a region boundary.
 MEMBERSHIP_FLOOR = 1e-3
+
+# Lithosphere thickness, in km, that every output assumes where no source point
+# is in range. A thickness of zero there means no layer.
+FALLBACK_THICKNESS_KM = 100.0
 
 
 class LateralWeight(ABC):
@@ -336,8 +342,33 @@ def _clip_membership(
     return np.where(outside_source_range, 0.0, m)
 
 
+def _recover_thickness(
+    interpolated: dict[str, np.ndarray], membership: np.ndarray
+) -> np.ndarray:
+    """Divide ``masked_thickness`` by membership to recover the thickness.
+
+    Args:
+        interpolated: Arrays keyed by channel name, including
+            ``masked_thickness``.
+        membership: Output of ``_clip_membership``.
+
+    Returns:
+        The thickness, in kilometres, where membership exceeds
+        ``MEMBERSHIP_FLOOR``, and zero elsewhere.
+    """
+    return np.where(
+        membership > MEMBERSHIP_FLOOR,
+        interpolated["masked_thickness"] / np.maximum(membership, MEMBERSHIP_FLOOR),
+        0.0,
+    )
+
+
 class RadialQuinticTransition(RadialTransition):
     """Apply a quintic transition below the base depth.
+
+    A layer thinner than the transition band is scaled by its thickness over
+    the band width, so it fades out continuously and vanishes at zero
+    thickness.
 
     Args:
         base_transition_width_km: Width of the radial transition, in
@@ -360,7 +391,9 @@ class RadialQuinticTransition(RadialTransition):
     def step(
         self, r_target: np.ndarray, base_r: np.ndarray | float, mesh: MeshConfig
     ) -> np.ndarray:
-        return radial_quintic_step(
+        thickness_km = (mesh.r_outer - base_r) * mesh.depth_scale
+        presence = np.clip(thickness_km / self.base_transition_width_km, 0.0, 1.0)
+        return presence * radial_quintic_step(
             r_target, base_r, self.base_transition_width_km / mesh.depth_scale
         )
 
@@ -401,8 +434,7 @@ class InterpolatedBaseDepth(BaseDepth):
 
     Args:
         fallback_thickness_km: Thickness used where no source point is in
-            range, in kilometres. The default of zero puts the base at the
-            surface, which switches the layer off there.
+            range, in kilometres. Zero switches the layer off there.
 
     Raises:
         ValueError: If the fallback thickness is negative.
@@ -410,7 +442,7 @@ class InterpolatedBaseDepth(BaseDepth):
 
     requires = frozenset({"thickness"})
 
-    def __init__(self, fallback_thickness_km: float = 0.0):
+    def __init__(self, fallback_thickness_km: float = FALLBACK_THICKNESS_KM):
         if fallback_thickness_km < 0:
             raise ValueError(
                 f"fallback_thickness_km must be non-negative, "
@@ -630,7 +662,7 @@ class GlobalLayerIndicator(LayerIndicator):
         base_transition_width_km: float = 10.0,
         *,
         fixed_base_depth_km: float | None = None,
-        fallback_thickness_km: float = 0.0,
+        fallback_thickness_km: float = FALLBACK_THICKNESS_KM,
         lateral_weight: LateralWeight | None = None,
     ):
         # Validate here so the messages and their order match the historical
@@ -714,9 +746,9 @@ class HalfSpaceCoolingGeotherm(OutputStrategy):
     """Create a normalised half-space cooling geotherm.
 
     The output for oceanic lithosphere, where plate age controls the thermal
-    structure. The fallbacks stand in where the source cloud has no point in
-    range: an old, thick plate, which is the closest thing to ambient mantle
-    that a cooling profile can express.
+    structure. Where the source cloud has no point in range, the profile is
+    that of a default plate with the fallback thickness and age. A fallback
+    thickness of zero gives mantle temperature below the surface.
 
     Args:
         thermal_diffusivity_m2_per_s: Thermal diffusivity, in square metres per
@@ -728,8 +760,8 @@ class HalfSpaceCoolingGeotherm(OutputStrategy):
         geotherm: Profile function. Defaults to ``ocean_erf_normalized``.
 
     Raises:
-        ValueError: If the diffusivity, the fallback thickness, or the fallback
-            age is not positive.
+        ValueError: If the diffusivity or the fallback age is not positive, or
+            the fallback thickness is negative.
     """
 
     requires = frozenset({"thickness", "age"})
@@ -737,7 +769,7 @@ class HalfSpaceCoolingGeotherm(OutputStrategy):
     def __init__(
         self,
         thermal_diffusivity_m2_per_s: float = 1e-6,
-        fallback_thickness_km: float = 100.0,
+        fallback_thickness_km: float = FALLBACK_THICKNESS_KM,
         fallback_age_myr: float = 500.0,
         geotherm: Callable | None = None,
     ):
@@ -746,9 +778,9 @@ class HalfSpaceCoolingGeotherm(OutputStrategy):
                 "thermal_diffusivity_m2_per_s must be positive, "
                 f"got {thermal_diffusivity_m2_per_s}"
             )
-        if fallback_thickness_km <= 0:
+        if fallback_thickness_km < 0:
             raise ValueError(
-                f"fallback_thickness_km must be positive, "
+                f"fallback_thickness_km must be non-negative, "
                 f"got {fallback_thickness_km}"
             )
         if fallback_age_myr <= 0:
@@ -791,20 +823,31 @@ class HalfSpaceCoolingGeotherm(OutputStrategy):
 class LinearGeotherm(OutputStrategy):
     """Create a normalised linear geotherm from unmasked thickness.
 
-    Inside the source range the result is ``z / z_lab``. Outside it the result
-    is one, that is, mantle temperature, since a node with no source point in
-    range sits outside the lithosphere this geotherm describes.
+    The result is ``z / z_lab``. Where no source point is in range, ``z_lab``
+    is the fallback thickness.
 
     Args:
+        fallback_thickness_km: Thickness used outside the source range, in
+            kilometres. Zero gives mantle temperature below the surface.
         geotherm: Profile function. Defaults to ``continental_linear``.
+
+    Raises:
+        ValueError: If the fallback thickness is negative.
     """
 
     requires = frozenset({"thickness"})
 
     def __init__(
         self,
+        fallback_thickness_km: float = FALLBACK_THICKNESS_KM,
         geotherm: Callable | None = None,
     ):
+        if fallback_thickness_km < 0:
+            raise ValueError(
+                f"fallback_thickness_km must be non-negative, "
+                f"got {fallback_thickness_km}"
+            )
+        self.fallback_thickness_km = fallback_thickness_km
         self._geotherm = geotherm or continental_linear
 
     def compute(
@@ -814,21 +857,22 @@ class LinearGeotherm(OutputStrategy):
         outside_source_range: np.ndarray,
         mesh: MeshConfig,
     ) -> np.ndarray:
-        thickness_km = interpolated["thickness"]
+        thickness_km = np.where(
+            outside_source_range, self.fallback_thickness_km, interpolated["thickness"]
+        )
         depth_m = (mesh.r_outer - r_target) * mesh.depth_scale * 1e3
-        z_lab_m = thickness_km * 1e3
-        T_norm = self._geotherm(depth_m, z_lab_m)
-        T_norm = np.clip(T_norm, 0.0, 1.0)
-        T_norm[outside_source_range] = 1.0
-        return T_norm
+        return np.clip(self._geotherm(depth_m, thickness_km * 1e3), 0.0, 1.0)
 
 
 class BoundedLinearGeotherm(OutputStrategy):
     """Create a linear geotherm for a bounded region.
 
     The geotherm counterpart to ``BoundedLayerIndicator``: it divides
-    ``masked_thickness`` by membership to recover the physical thickness before
-    evaluating the profile, and returns mantle temperature outside the region.
+    ``masked_thickness`` by membership to recover the physical thickness of the
+    plate, evaluates the profile ``T_plate`` with it, and blends that profile
+    with mantle temperature by membership ``m``:
+    ``T = m * T_plate + (1 - m)``. Where ``m`` is below ``MEMBERSHIP_FLOOR``
+    the recovered thickness is meaningless and ``T`` is one.
 
     Args:
         geotherm: Profile function. Defaults to ``continental_linear``.
@@ -849,28 +893,15 @@ class BoundedLinearGeotherm(OutputStrategy):
         outside_source_range: np.ndarray,
         mesh: MeshConfig,
     ) -> np.ndarray:
-        membership = np.clip(interpolated["membership"], 0.0, 1.0)
-        # A node outside the source range cannot belong to the bounded region.
-        membership = np.where(outside_source_range, 0.0, membership)
-        covered = membership > MEMBERSHIP_FLOOR
-
-        # Divide the weighted thickness by membership to recover the physical
-        # thickness. The floor keeps this calculation finite near the boundary.
-        z_lab_km = np.where(
-            covered,
-            interpolated["masked_thickness"] / np.maximum(
-                membership, MEMBERSHIP_FLOOR
-            ),
-            0.0,
-        )
+        membership = _clip_membership(interpolated, outside_source_range)
         depth_m = (mesh.r_outer - r_target) * mesh.depth_scale * 1e3
-        z_lab_m = z_lab_km * 1e3
-        T_norm = self._geotherm(depth_m, z_lab_m)
-        T_norm = np.clip(T_norm, 0.0, 1.0)
-        # ``continental_linear`` returns surface temperature when its base depth is
-        # zero. Set uncovered nodes explicitly to mantle temperature instead.
-        T_norm[~covered] = 1.0
-        return T_norm
+        z_lab_m = _recover_thickness(interpolated, membership) * 1e3
+        T_plate = np.clip(self._geotherm(depth_m, z_lab_m), 0.0, 1.0)
+        return np.where(
+            membership > MEMBERSHIP_FLOOR,
+            membership * T_plate + (1.0 - membership),
+            1.0,
+        )
 
 
 class MembershipField(OutputStrategy):
