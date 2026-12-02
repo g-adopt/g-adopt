@@ -134,6 +134,11 @@ class TestValidateAge:
         with pytest.raises(ValueError, match="last computed age"):
             src.validate_age(70.0)
         src.validate_age(40.0)
+        # An older age inside the reuse window is served from the cache, so it
+        # is allowed; one at a full DELTA_T is not.
+        src.validate_age(50.0 + 0.4 * DELTA_T)
+        with pytest.raises(ValueError, match="last computed age"):
+            src.validate_age(50.0 + DELTA_T)
 
     def test_no_floor_for_non_monotonic_producer(self):
         # A producer that recomputes from scratch accepts ages in any order.

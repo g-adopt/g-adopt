@@ -170,8 +170,7 @@ class SphericalKNNInterpolator:
             A dictionary with the neighbor indices ``idx``, the masks
             ``outside_source_range`` and ``neighbor_coverage``, and a ``k1``
             flag. When ``k1`` is False the geometry also carries the normalised
-            ``weights`` and the ``exact_match`` mask.
-            Should be treated as read-only.
+            ``weights``. Should be treated as read-only.
         """
         chord_threshold = _angle_to_chord(self.config.max_source_separation_rad)
 
@@ -196,28 +195,34 @@ class SphericalKNNInterpolator:
                 "neighbor_coverage": neighbor_coverage,
             }
 
-        exact_match = source_chord_distances[:, 0] < _EPSILON
         outside_source_range = source_chord_distances[:, 0] > chord_threshold
         # Neighbor coverage is zero when the nearest source point is out of range.
         neighbor_coverage = np.mean(source_chord_distances <= chord_threshold, axis=1)
 
         if self.config.kernel == "gaussian":
             gaussian_chord_width = 2.0 * np.sin(self.config.gaussian_width_rad / 2.0)
+            # Measured from the nearest neighbour, so the largest weight is one
+            # and the sum cannot underflow far from the cloud.
+            nearest = source_chord_distances[:, :1]
             weights = np.exp(
-                -source_chord_distances**2 / (2 * gaussian_chord_width**2)
+                -(source_chord_distances**2 - nearest**2)
+                / (2 * gaussian_chord_width**2)
             )
         else:
             weights = 1.0 / np.maximum(source_chord_distances, _EPSILON)
+            # A target on a source point takes that point's value, instead of a
+            # weight of order 1 / _EPSILON that only nearly dominates the sum.
+            exact_match = source_chord_distances[:, 0] < _EPSILON
+            weights[exact_match] = 0.0
+            weights[exact_match, 0] = 1.0
 
-        weight_sums = weights.sum(axis=1, keepdims=True)
-        weights /= np.maximum(weight_sums, _EPSILON)
+        weights /= weights.sum(axis=1, keepdims=True)
 
         return {
             "k1": False,
             "idx": idx,
             "outside_source_range": outside_source_range,
             "neighbor_coverage": neighbor_coverage,
-            "exact_match": exact_match,
             "weights": weights,
         }
 
@@ -226,10 +231,7 @@ def gather(geometry: dict, prop: np.ndarray) -> np.ndarray:
     """Gather one channel through a geometry dict.
 
     Nothing in the geometry is modified, since several outputs hold the
-    same arrays; the only writes go to the freshly allocated result.
-    Target nodes that coincide with a source point take that point's
-    value directly, which avoids the division by a near-zero distance
-    that the inverse-distance kernel would otherwise hit.
+    same arrays.
 
     Args:
         geometry: The dict returned by ``SphericalKNNInterpolator.geometry``.
@@ -242,9 +244,4 @@ def gather(geometry: dict, prop: np.ndarray) -> np.ndarray:
     idx = geometry["idx"]
     if geometry["k1"]:
         return prop[idx].copy()
-
-    weights = geometry["weights"]
-    exact_match = geometry["exact_match"]
-    interpolated = np.sum(weights * prop[idx], axis=1)
-    interpolated[exact_match] = prop[idx[exact_match, 0]]
-    return interpolated
+    return np.sum(geometry["weights"] * prop[idx], axis=1)

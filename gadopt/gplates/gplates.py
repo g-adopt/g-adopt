@@ -5,6 +5,7 @@ from dataclasses import dataclass
 import firedrake as fd
 import numpy as np
 import pygplates
+from mpi4py import MPI
 from firedrake.ufl_expr import extract_unique_domain
 from pyadjoint.tape import annotate_tape, stop_annotating
 from scipy.spatial import cKDTree
@@ -735,9 +736,16 @@ class GplatesScalarFunction(fd.Function):
                 "switch to a scalar element."
             )
 
-        self.indicator_connector = indicator_connector
-
         mesh = extract_unique_domain(self)
+        # Firedrake duplicates the user communicator internally, so compare the
+        # process groups instead of the communicator objects.
+        if indicator_connector.comm.Compare(mesh.comm) not in (MPI.IDENT, MPI.CONGRUENT):
+            raise ValueError(
+                "The connector and the mesh use different communicators. Create "
+                "the source with comm=mesh.comm."
+            )
+
+        self.indicator_connector = indicator_connector
         vector_element = fd.VectorElement(scalar_element)
         coords_space = fd.FunctionSpace(mesh, vector_element)
         coords_func = fd.Function(coords_space)

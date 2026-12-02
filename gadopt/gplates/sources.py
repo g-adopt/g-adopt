@@ -266,10 +266,11 @@ class PointCloudSource(Source):
         # Every rank holds the same plate model range.
         super().validate_age(age)
         # G-ADOPT owns the last age that all ranks received. The gtrack producer
-        # stores its corresponding state on rank zero only.
+        # stores its corresponding state on rank zero only. An age within
+        # delta_t of that one is served from the cache in ``prepare``.
         if (self.producer.monotonic_backward
                 and self._cached_age is not None
-                and age > self._cached_age):
+                and age - self._cached_age >= self.delta_t):
             raise ValueError(
                 f"Requested age {age:.2f} Ma is older than the last computed "
                 f"age ({self._cached_age:.2f} Ma). This producer is "

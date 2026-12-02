@@ -135,10 +135,20 @@ class TestContinentalLinear:
         result = continental_linear(np.array([200e3]), np.array([100e3]))
         assert np.all((result >= 0.0) & (result <= 1.0))
 
-    def test_zero_lab_returns_zero(self):
-        # A zero base depth represents no lithosphere.
-        result = continental_linear(np.array([50e3]), np.array([0.0]))
-        np.testing.assert_allclose(result, 0.0, atol=1e-12)
+
+@pytest.mark.parametrize(
+    "profile",
+    [
+        continental_linear,
+        lambda depth, z_lab: ocean_erf_normalized(depth, z_lab, 50.0, 1e-6),
+    ],
+    ids=["linear", "erf"],
+)
+def test_zero_base_depth_is_the_thin_layer_limit(profile):
+    # No layer: surface temperature at the surface, mantle temperature below.
+    depth = np.array([0.0, 5e3, 50e3, 500e3])
+    np.testing.assert_array_equal(profile(depth, np.zeros(4)), [0.0, 1.0, 1.0, 1.0])
+    np.testing.assert_allclose(profile(depth, np.full(4, 1.0)), [0.0, 1.0, 1.0, 1.0])
 
 
 # ---------------------------------------------------------------------------
@@ -300,42 +310,36 @@ class TestGlobalLayerIndicatorVariableBase:
         np.testing.assert_array_equal(result, 0.0)
 
     def test_zero_thickness_surface_skin(self):
-        # When thickness is zero, the base coincides with the surface.
-        # The surface node reads one because the transition lies below it.
-        # This is why a zero-outside source is refused a GlobalLayerIndicator
-        # outright: "absent" and "present but infinitely thin" are the same
-        # number in a thickness channel, and the step reads both as present.
-        # One width below the surface the column is exactly 0 again.
+        # A layer thinner than the transition band is scaled by its thickness
+        # over the band width, so a zero thickness gives no layer at any depth
+        # and the surface value grows with the thickness up to the band width.
         mesh = MeshConfig()
         width = 10.0
         out = GlobalLayerIndicator(base_transition_width_km=width)
+        depth_km = np.array([0.0, 5.0, 50.0, 500.0])
+        r_target = mesh.r_outer - depth_km / mesh.depth_scale
+        no_layer = out.compute(self._interp(0.0, 4), r_target, np.zeros(4, bool), mesh)
+        np.testing.assert_array_equal(no_layer, 0.0)
+
+        thickness = np.array([2.5, 5.0, 10.0, 20.0])
         surface = out.compute(
-            self._interp(0.0), np.array([mesh.r_outer]), np.array([False]), mesh
+            {"thickness": thickness}, np.full(4, mesh.r_outer), np.zeros(4, bool), mesh
         )
-        np.testing.assert_array_equal(surface, 1.0)
-        below = out.compute(
-            self._interp(0.0),
-            np.array([mesh.r_outer - width / mesh.depth_scale]),
-            np.array([False]), mesh,
-        )
-        np.testing.assert_allclose(below, 0.0, atol=1e-12)
+        np.testing.assert_allclose(surface, [0.25, 0.5, 1.0, 1.0])
 
     def test_outside_source_range_uses_default_thickness(self):
-        # A zero fallback puts the base at the surface. Deeper targets read zero.
+        # The default fallback is a 100 km layer. A zero fallback means no layer.
         mesh = MeshConfig()
-        out = GlobalLayerIndicator(base_transition_width_km=10.0, fallback_thickness_km=0.0)
-        r_target = np.array([mesh.r_outer - 100.0 / mesh.depth_scale])
-        interp = self._interp(200.0)  # value ignored when outside_source_range=True
-        outside_source_range = np.array([True])
-        result = out.compute(interp, r_target, outside_source_range, mesh)
-        np.testing.assert_array_equal(result, 0.0)
-
-        # A positive fallback supplies a base depth outside the source range.
-        out_lith = GlobalLayerIndicator(base_transition_width_km=10.0, fallback_thickness_km=100.0)
-        # A target at 50 km depth lies above the 100 km fallback base.
-        r_target_inside = np.array([mesh.r_outer - 50.0 / mesh.depth_scale])
-        result_inside = out_lith.compute(interp, r_target_inside, np.array([True]), mesh)
-        np.testing.assert_array_equal(result_inside, 1.0)
+        depth_km = np.array([0.0, 5.0, 50.0, 500.0])
+        r_target = mesh.r_outer - depth_km / mesh.depth_scale
+        interp = self._interp(200.0, 4)  # ignored outside the source range
+        outside_source_range = np.ones(4, bool)
+        default = GlobalLayerIndicator().compute(interp, r_target, outside_source_range, mesh)
+        np.testing.assert_array_equal(default, [1.0, 1.0, 1.0, 0.0])
+        no_layer = GlobalLayerIndicator(fallback_thickness_km=0.0).compute(
+            interp, r_target, outside_source_range, mesh
+        )
+        np.testing.assert_array_equal(no_layer, 0.0)
 
     def test_variable_base_moves_per_node(self):
         # Distinct columns get distinct bases from their own thickness: each
@@ -689,9 +693,17 @@ class TestHalfSpaceCoolingGeotherm:
         with pytest.raises(ValueError, match="thermal_diffusivity_m2_per_s must be positive"):
             HalfSpaceCoolingGeotherm(thermal_diffusivity_m2_per_s=0.0)
 
-    def test_validation_rejects_nonpositive_default_thickness(self):
-        with pytest.raises(ValueError, match="fallback_thickness_km must be positive"):
-            HalfSpaceCoolingGeotherm(fallback_thickness_km=0.0)
+    def test_validation_rejects_negative_fallback_thickness(self):
+        with pytest.raises(ValueError, match="fallback_thickness_km must be non-negative"):
+            HalfSpaceCoolingGeotherm(fallback_thickness_km=-1.0)
+
+    def test_zero_fallback_thickness_is_mantle_below_the_surface(self):
+        mesh = MeshConfig()
+        out = HalfSpaceCoolingGeotherm(fallback_thickness_km=0.0)
+        r_target = mesh.r_outer - np.array([0.0, 50.0]) / mesh.depth_scale
+        interp = {"thickness": np.full(2, 100.0), "age": np.full(2, 80.0)}
+        result = out.compute(interp, r_target, np.ones(2, bool), mesh)
+        np.testing.assert_array_equal(result, [0.0, 1.0])
 
     def test_validation_rejects_nonpositive_outside_source_range_age(self):
         with pytest.raises(ValueError, match="fallback_age_myr must be positive"):
@@ -741,14 +753,22 @@ class TestHalfSpaceCoolingGeotherm:
 
 
 class TestLinearGeotherm:
-    def test_outside_source_range_is_mantle(self):
-        # Out-of-range nodes receive mantle temperature.
+    def test_outside_source_range_uses_fallback_thickness(self):
+        # The default fallback is a 100 km plate. A zero fallback means no plate.
         mesh = MeshConfig()
-        out = LinearGeotherm()
-        r_target = np.array([mesh.r_outer - 50.0 / mesh.depth_scale])
-        interp = {"thickness": np.array([100.0])}
-        result = out.compute(interp, r_target, np.array([True]), mesh)
-        np.testing.assert_allclose(result, 1.0, atol=1e-12)
+        r_target = mesh.r_outer - np.array([0.0, 50.0]) / mesh.depth_scale
+        interp = {"thickness": np.full(2, 400.0)}  # ignored outside the range
+        outside_source_range = np.ones(2, bool)
+        default = LinearGeotherm().compute(interp, r_target, outside_source_range, mesh)
+        np.testing.assert_allclose(default, [0.0, 0.5])
+        no_plate = LinearGeotherm(fallback_thickness_km=0.0).compute(
+            interp, r_target, outside_source_range, mesh
+        )
+        np.testing.assert_array_equal(no_plate, [0.0, 1.0])
+
+    def test_rejects_negative_fallback_thickness(self):
+        with pytest.raises(ValueError, match="fallback_thickness_km must be non-negative"):
+            LinearGeotherm(fallback_thickness_km=-1.0)
 
     def test_inside_region_linear(self):
         # Nodes within the source range follow the linear geotherm.
@@ -776,16 +796,24 @@ class TestBoundedLinearGeotherm:
         h = np.asarray(thickness_km, dtype=float)
         return {"membership": m, "masked_thickness": m * h}
 
-    def test_deblended_profile_is_independent_of_membership(self):
-        # Equal physical depths give equal temperatures for different nonzero
-        # membership values.
+    def test_blends_the_plate_profile_with_mantle_by_membership(self):
+        # Both nodes have a 100 km plate, which reads 0.5 at 50 km depth. The
+        # field is m * 0.5 + (1 - m).
         mesh = MeshConfig()
         out = BoundedLinearGeotherm()
-        m = np.array([1.0, 0.5])
-        interp = self._interp(m, 100.0)  # h = 100 km both nodes
+        m = np.array([1.0, 0.5, 0.25])
+        interp = self._interp(m, 100.0)
+        r_target = np.full(3, mesh.r_outer - 50.0 / mesh.depth_scale)
+        result = out.compute(interp, r_target, np.zeros(3, bool), mesh)
+        np.testing.assert_allclose(result, [0.5, 0.75, 0.875], rtol=1e-12)
+
+    def test_continuous_across_the_membership_floor(self):
+        mesh = MeshConfig()
+        out = BoundedLinearGeotherm()
+        m = MEMBERSHIP_FLOOR * np.array([1.0 + 1e-9, 1.0 - 1e-9])
         r_target = np.full(2, mesh.r_outer - 50.0 / mesh.depth_scale)
-        result = out.compute(interp, r_target, np.zeros(2, bool), mesh)
-        np.testing.assert_allclose(result, [0.5, 0.5], atol=1e-10)
+        above, below = out.compute(self._interp(m, 100.0), r_target, np.zeros(2, bool), mesh)
+        assert abs(above - below) <= MEMBERSHIP_FLOOR
 
     def test_outside_the_region_is_mantle_not_surface(self):
         # An uncovered node represents mantle, not the zero-depth surface value.

@@ -215,10 +215,17 @@ class ScalarFieldConnector:
         target_coords: np.ndarray,
     ) -> np.ndarray:
         source_xyz = sources_dict["xyz"]
-        if source_xyz is None or len(source_xyz) == 0:
-            return np.zeros(len(target_coords))
-
         r_target = np.linalg.norm(target_coords, axis=1)
+        channel_keys = sorted(self.output.requires)
+
+        # With no source point every node is out of range, so each output
+        # applies its own rule for missing data.
+        if len(source_xyz) == 0:
+            n_target = len(target_coords)
+            return self.output.compute(
+                {k: np.zeros(n_target) for k in channel_keys},
+                r_target, np.ones(n_target, dtype=bool), self.mesh,
+            )
 
         # Geometry depends on target coordinates and interpolation settings, but
         # not on the channel values that the geometry later gathers.
@@ -227,7 +234,6 @@ class ScalarFieldConnector:
             key, lambda: self._interpolator.geometry(source_xyz, target_coords)
         )
 
-        channel_keys = sorted(self.output.requires)
         interpolated = {
             k: gather(geometry, sources_dict[k])
             for k in channel_keys
