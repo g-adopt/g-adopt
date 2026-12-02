@@ -27,6 +27,7 @@ from .soil_curves import (
     SoilCurve,
     HaverkampCurve,
     VanGenuchtenCurve,
+    ModifiedVanGenuchtenCurve,
     ExponentialCurve,
 )
 from .solver_options_manager import DeleteParam
