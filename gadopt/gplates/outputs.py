@@ -383,7 +383,8 @@ class RadialQuinticTransition(RadialTransition):
 
     A layer thinner than the transition band is scaled by its thickness over
     the band width, so it fades out continuously and vanishes at zero
-    thickness.
+    thickness. This holds for every base depth strategy, including a fixed
+    base shallower than the band.
 
     Args:
         base_transition_width_km: Width of the radial transition, in
@@ -411,7 +412,8 @@ class FixedBaseDepth(BaseDepth):
     """Use one base depth for all target nodes.
 
     This is the choice for a layer of prescribed thickness, where the source
-    supplies properties but not geometry.
+    supplies properties but not geometry. A layer thinner than the transition
+    band is scaled by thickness over band width, as for any base depth.
 
     Args:
         fixed_base_depth_km: Base depth, in kilometres.
@@ -620,7 +622,8 @@ class GlobalLayerIndicator(LayerIndicator):
     present everywhere and varying only in thickness. The ``thickness`` channel
     is required whether or not the base depth is read from it, so that
     swapping ``fixed_base_depth_km`` on and off does not change what the paired
-    source must provide.
+    source must provide. A layer thinner than the transition band, given or
+    interpolated, is scaled by thickness over band width.
 
     Args:
         base_transition_width_km: Width of the radial transition, in
@@ -673,7 +676,8 @@ class BoundedLayerIndicator(LayerIndicator):
 
     Both channels are required whether or not the base depth is read from
     them, so that swapping ``fixed_base_depth_km`` on and off does not change
-    what the paired source must provide.
+    what the paired source must provide. A layer thinner than the transition
+    band, given or recovered, is scaled by thickness over band width.
 
     Args:
         base_transition_width_km: Width of the radial transition, in

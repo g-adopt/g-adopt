@@ -238,6 +238,22 @@ def test_zero_thickness_surface_skin():
     np.testing.assert_allclose(surface, [0.25, 0.5, 1.0, 1.0])
 
 
+@pytest.mark.parametrize(
+    "indicator, interp",
+    [
+        (GlobalLayerIndicator, {"thickness": np.full(2, 300.0)}),
+        (BoundedLayerIndicator, masked([1.0, 1.0], 300.0)),
+    ],
+    ids=["global", "bounded"],
+)
+def test_fixed_base_thinner_than_the_band_is_scaled(indicator, interp):
+    # A 5 km fixed base under a 10 km band is half a band thick, so the layer
+    # reads one half at the surface and at its base, whatever the data says.
+    out = indicator(base_transition_width_km=10.0, fixed_base_depth_km=5.0)
+    result = out.compute(interp, radius([0.0, 5.0]), np.zeros(2, bool), MESH)
+    np.testing.assert_allclose(result, 0.5)
+
+
 def test_global_indicator_fallback_thickness():
     # The default fallback is a 100 km layer. A zero fallback means no layer.
     r_target = radius([0.0, 5.0, 50.0, 500.0])
