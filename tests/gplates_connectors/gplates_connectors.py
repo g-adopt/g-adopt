@@ -3,14 +3,23 @@
 One run builds one gtrack producer on the Muller 2022 SE v1.2 reconstruction,
 wraps it in a PointCloudSource, and pairs it with the indicator and geotherm
 outputs of the matching factory. Both fields are evaluated through
-GplatesScalarFunction on a small radially graded extruded mesh at each age in
-TEST_AGES. The two fields advance in lockstep, because the lithosphere producer
-walks forward in geological time and cannot return to an age it has passed.
+GplatesScalarFunction at each age in TEST_AGES.
+
+The mesh is an icosahedral surface mesh of the sphere extruded radially into
+six layers of different thickness: thin layers near the surface, where the
+lithosphere is, and thick layers deeper down (see LAYER_HEIGHTS).
+
+Both fields read the same source, and the lithosphere producer can only step
+forward in geological time, towards younger ages. The script therefore moves
+to each age once and updates both fields there before it moves to the next
+age.
 
 Each row of the output file holds one field at one age: the field name, the
-age, the volume integral, the top-surface integral, and the global minimum and
-maximum. All four numbers are reduced over the communicator, so they do not
-depend on the mesh partition.
+age, the volume integral, the top-surface integral, and the minimum and
+maximum. On several ranks each rank holds part of the mesh. The integrals are
+assembled over the whole mesh, and the minimum and maximum are combined across
+the ranks with allreduce, so every number is the global value and is the same
+for any number of ranks.
 
 Usage:
     python3 gplates_connectors.py --source lithosphere --output lithosphere.dat
@@ -54,18 +63,24 @@ LITH_TRACKER_POINT_COUNT = 2000
 POLYGON_BACKGROUND_POINT_COUNT = 3000
 POLYGON_SCALAR_INPUT_POINT_COUNT = 3000
 
-# Ages, in Ma, at which the fields are reduced.
+# Ages, in Ma, at which both fields are evaluated and written out.
 TEST_AGES = (100, 50, 0)
 
-# Radial layer heights, from the core-mantle boundary to the surface, in mesh
-# units that sum to 1.
+# Radial layer heights, from the core-mantle boundary (radius 1.208) to the
+# surface (radius 2.208). The mesh is non-dimensional: the mantle depth of
+# 2890 km is one unit (MeshConfig.depth_scale), so a depth in km divided by
+# 2890 gives mesh units. A lithosphere 100 km thick has its base 0.035 units
+# below the surface.
 #
-# The indicators are one-sided steps whose base follows a lithosphere about
-# 100 km thick, which is 0.035 in mesh units. With four uniform layers of 0.25
-# no node falls inside the lithosphere: the field is exactly 1 at the surface
-# node and exactly 0 at the next node down at every age, and the integrals do
-# not change with the reconstruction. These heights put nodes at about 0, 29,
-# 87 and 202 km depth, around the base, so the integrals change with age.
+# The layers are thin near the surface so that several nodes fall inside the
+# lithosphere. From the surface down, the nodes sit at depths of 0, 0.01, 0.03,
+# 0.07, 0.15, 0.40 and 1.0 units, that is 0, 29, 87, 202, 434, 1156 and
+# 2890 km. The base of the lithosphere, from 0 km at a ridge to about 200 km
+# under a craton, falls between these nodes and moves as the plates move, so
+# the integrals change with age. With four uniform layers of 0.25 units
+# (722 km), the surface node would be the only node inside the lithosphere: the
+# indicator would be 1 there and 0 at every node below it at every age, and the
+# test could not detect a change in the reconstruction.
 LAYER_HEIGHTS = (0.60, 0.25, 0.08, 0.04, 0.02, 0.01)
 
 
@@ -90,7 +105,7 @@ def load_continental_data():
 
 
 def make_mesh():
-    """Return the radially graded extruded mesh, about 2700 CG1 nodes."""
+    """Return the extruded mesh: 162 surface vertices on 7 levels, 1134 CG1 nodes."""
     mesh2d = fd.IcosahedralSphereMesh(radius=1.208, refinement_level=2, degree=1)
     mesh = fd.ExtrudedMesh(
         mesh2d,

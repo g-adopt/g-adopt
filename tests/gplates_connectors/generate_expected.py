@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Write expected.pkl from the serial step outputs of this case.
 
 Run the serial steps with `doit run_case` first, then run this script. The
