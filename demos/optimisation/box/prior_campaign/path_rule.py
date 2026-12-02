@@ -54,8 +54,8 @@ Q-L22-S against Q-L22. A pair with no class above "no gain shown" in either
 direction is "no difference shown".
 
 Test 2, the ranking of all valid runs by the work ``W_hi`` to reach each level of
-the E ladder (0.10 to 0.0075). A ladder level is valid when it is at least
-``2 E_floor``. The ranking level ``E_rank`` is the smallest valid ladder level that
+the E ladder (0.10 to 0.0075), counted only up to work 800. A ladder level is valid
+when it is at least ``2 E_floor``. The ranking level ``E_rank`` is the smallest valid ladder level that
 at least half of the valid runs reach. Runs that do not reach it follow, ordered by
 E at work 800. Neighbours whose ``W_hi`` differ by less than a factor 1.5 share a
 tie group.
@@ -386,26 +386,43 @@ def ranking(runs, e_floor):
         runs: dict by arm name of ``unregularised_rule.Run``, the valid runs only.
         e_floor: ``E_floor``; ladder levels below ``2 E_floor`` are dropped.
 
+    A level counts as reached only at work up to the budget (800): Newton and
+    Gauss-Newton runs end at 850 to 1010, because the budget is tested after the last
+    Krylov solve, and a later crossing would give them up to 200 work units more than
+    the gradient methods. A later crossing is kept in ``late`` for the report.
+
     Returns:
         dict with ``ladder`` (the valid levels), ``dropped``, ``W_hi`` (by run, by
-        level, None when not reached), ``E_at`` (by run, at 100, 200, 400, 800),
-        ``last`` (by run, the work and E of the last row), ``E_rank``, ``order``
-        (names), ``groups`` (lists of names) and ``not_reached`` (names).
+        level, None when not reached by work 800), ``late`` (by run, by level, the
+        work of a crossing after 800), ``E_at`` (by run, at 100, 200, 400, 800),
+        ``work_at`` (by run, the work of the row that gave those values), ``last`` (by
+        run, the work and E of the last row), ``E_rank``, ``order`` (names),
+        ``groups`` (lists of names) and ``not_reached`` (names).
     """
     ladder = [e for e in LADDER if e >= ur.FLOOR_GUARD * e_floor]
     dropped = [e for e in LADDER if e not in ladder]
-    w_hi = {}
+    w_hi, late = {}, {}
     for name, run in runs.items():
-        w_hi[name] = {}
+        w_hi[name], late[name] = {}, {}
         for level in ladder:
             crossing = ur.work_to_reach(run.rows, level, "control_error")
-            w_hi[name][level] = None if crossing is None else crossing[1]
-    e_at = {name: {w: ur.value_at(run.rows, w, "control_error")[0]
-                   for w in (100.0, 200.0, 400.0, 800.0)} for name, run in runs.items()}
+            w = None if crossing is None else crossing[1]
+            w_hi[name][level] = w if w is not None and w <= BUDGET else None
+            if w is not None and w > BUDGET:
+                late[name][level] = w
+    readings = (100.0, 200.0, 400.0, 800.0)
+    e_at, work_at = {}, {}
+    for name, run in runs.items():
+        e_at[name], work_at[name] = {}, {}
+        for w in readings:
+            value, row = ur.value_at(run.rows, w, "control_error")
+            e_at[name][w] = value
+            work_at[name][w] = None if row is None else row["work"]
     last = {name: {"work": run.rows[-1]["work"], "E": run.rows[-1]["control_error"]}
             for name, run in runs.items()}
-    out = {"ladder": ladder, "dropped": dropped, "W_hi": w_hi, "E_at": e_at, "last": last,
-           "E_rank": None, "order": [], "groups": [], "not_reached": []}
+    out = {"ladder": ladder, "dropped": dropped, "W_hi": w_hi, "late": late, "E_at": e_at,
+           "work_at": work_at, "last": last, "E_rank": None, "order": [], "groups": [],
+           "not_reached": []}
     if not runs:
         return out
     qualifying = [level for level in ladder
@@ -610,6 +627,10 @@ def report(result):
                      f"{v[400.0]} / {v[800.0]}; VERDICT {result['verdicts'][name]}; J "
                      f"{j[200.0]} / {j[400.0]} / {j[800.0]}; own prices "
                      f"{result['own'][name]}")
+        for w in READINGS:
+            for kind, r in (("C", t["forward"][w]), ("V", t["reverse"][w])):
+                if r["level"] is not None and r["level"] != w:
+                    lines.append(f"    {kind} at {w:g} used the level {r['level']:g}")
         for w in (400.0, 800.0):
             for note_text in t["forward"][w]["notes"]:
                 lines.append(f"    at {w:g}: {note_text}")
@@ -635,8 +656,12 @@ def report(result):
         e = rank["E_at"][name]
         lines.append(f"  {place}. {name}: W_hi {_fmt(w, '.1f')}; E at 100 / 200 / 400 / 800 "
                      f"{_fmt(e[100.0])} / {_fmt(e[200.0])} / {_fmt(e[400.0])} / "
-                     f"{_fmt(e[800.0])}; last row work {rank['last'][name]['work']:.1f}, "
-                     f"E {rank['last'][name]['E']:.4g}")
+                     f"{_fmt(e[800.0])} (E at 800 from the row at work "
+                     f"{_fmt(rank['work_at'][name][800.0], '.1f')}); last row work "
+                     f"{rank['last'][name]['work']:.1f}, E {rank['last'][name]['E']:.4g}")
+        for level, work in rank["late"][name].items():
+            lines.append(f"     note: reaches E {level:g} at work {work:.1f}, after the "
+                         "budget; not counted")
     lines.append(f"  tie groups at E_rank: {rank['groups']}")
     for level in rank["ladder"]:
         row = {n: rank["W_hi"][n][level] for n in rank["order"]}

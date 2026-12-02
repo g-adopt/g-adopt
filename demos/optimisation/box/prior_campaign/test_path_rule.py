@@ -269,6 +269,21 @@ def test_ranking_order_ties_and_e_rank():
     assert rank["not_reached"] == ["G-L22", "R-L2"]
 
 
+def test_a_crossing_after_the_budget_does_not_count():
+    """REVIEW-IMPL finding 1: a Newton run that reaches a level only at work 1007,
+    after the budget, ranks behind a run that reaches it by 800."""
+    rol_points = [(100.0 * k, 0.1 / k) for k in range(1, 8)]
+    rol_points += [(800.0, 0.0080), (820.0, 0.0079)]
+    rank = ranked({"R-L2": rol_points, "N-L22": [(400.0, 0.03), (795.0, 0.012),
+                                                 (1007.0, 0.0070)]})
+    assert rank["W_hi"]["N-L22"][0.01] is None and rank["W_hi"]["N-L22"][0.0075] is None
+    assert rank["late"]["N-L22"] == {0.01: 1007.0, 0.0075: 1007.0}
+    assert rank["W_hi"]["R-L2"][0.0075] is None and rank["late"]["R-L2"] == {}
+    assert rank["E_rank"] == 0.01
+    assert rank["order"] == ["R-L2", "N-L22"] and rank["not_reached"] == ["N-L22"]
+    assert rank["work_at"]["N-L22"][800.0] == 795.0
+
+
 def test_tie_chain():
     rank = ranked({"N-L0": [(100.0, 0.009)], "N-L10": [(140.0, 0.009)],
                    "N-L22": [(196.0, 0.009)], "N-L50": [(300.0, 0.009)]})
@@ -603,9 +618,11 @@ def test_ranking_on_real_curves():
     tie group at every ladder level where the work of the three differs by less than
     1.5 and ROL is not among them."""
     rank, _ = real_ranking(BOX_E_FLOOR)
-    # Two of the four runs reach 0.0075, which is half.
-    assert rank["E_rank"] == 0.0075
-    assert rank["order"] == ["N-L22", "N-L22-K20", "N-L22-R", "R-L2"]
+    # By work 800 two of the four runs reach 0.015, which is half. V2 Z-c 0.18 reaches
+    # it only at 842.8, after the budget, and does not count (REVIEW-IMPL finding 1).
+    assert rank["E_rank"] == 0.015
+    assert rank["order"] == ["N-L22-R", "N-L22", "N-L22-K20", "R-L2"]
+    assert rank["late"]["N-L22-K20"][0.015] == pytest.approx(842.82, abs=0.01)
     newton = ("N-L22", "N-L22-K20", "N-L22-R")
     checked = 0
     for level in rank["ladder"]:
