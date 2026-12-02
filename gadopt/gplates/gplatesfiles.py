@@ -4,6 +4,7 @@ import urllib.request
 from urllib.error import URLError
 import zipfile
 from io import BytesIO
+from mpi4py import MPI
 
 ReconstructionMetadataType = Mapping[str, Mapping[str, str | Mapping[str, str | Sequence[str]]]]
 
@@ -177,8 +178,9 @@ def check_and_get_absolute_paths(base_path: Path, reconstruction: str) -> dict[s
         else:
             return [value]
 
-    # Is the directory already there?
-    if not base_path.exists():
+    # If MPI rank 0 cannot see the reconstructions directory, have it attempt
+    # to download it based on the information in the reconstructions dict
+    if not base_path.exists() and MPI.COMM_WORLD.rank == 0:
         # Make sure the top-level directory is there
         try:
             base_path.parent.mkdir(parents=True, exist_ok=True)
@@ -211,8 +213,12 @@ def check_and_get_absolute_paths(base_path: Path, reconstruction: str) -> dict[s
         else:
             download_reconstruction(reconstruction, base_path)
 
+    # Wait for rank 0 to complete the check/download/unzip process
+    MPI.COMM_WORLD.Barrier()
+
     filenames = reconstructions[reconstruction]["plate_files"]
-    # Check if all files are present
+    # Check if all files are present on all ranks. Note that this will raise an exception if the
+    # reconstructions have been downloaded to a node-local filesystem on a multi-node job.
     if not base_path.exists():
         raise MissingReconstructionException(
             reconstruction,
