@@ -212,7 +212,7 @@ def validity(name, record, sigma_rule=None, tiny=False):
         record: its JSON record.
         sigma_rule: sigma of the Gauss-Newton rule, for Q-L22-S.
         tiny: the 40-iteration gate runs on the tiny state; window, budget,
-            iteration limit and reference state are then not checked.
+            iteration limit, gradient test and reference state are then not checked.
     """
     spec = ARMS[name]
     messages = []
@@ -246,7 +246,7 @@ def validity(name, record, sigma_rule=None, tiny=False):
                         f"{weights.get('alpha_s')!r}: J must be the misfit alone")
     if record.get("initial_guess") != "observed":
         messages.append(f"initial_guess is {record.get('initial_guess')!r}, not 'observed'")
-    if record.get("gradient_rtol") != GRADIENT_RTOL:
+    if not tiny and record.get("gradient_rtol") != GRADIENT_RTOL:
         messages.append(f"gradient_rtol is {record.get('gradient_rtol')!r}")
     if not tiny:
         expected = {"window": WINDOW, "work_budget_requested": BUDGET, "max_it": MAX_IT,

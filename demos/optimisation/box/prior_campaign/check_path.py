@@ -60,6 +60,8 @@ MEMORY_HOURS = 24.0
 ROL_HEADER = "Lin-More Trust-Region Method (Type B, Bound Constraints)"
 # The relative tolerance of BNK's Krylov solve, ``tao_parameters`` default.
 KSP_RTOL = 0.01
+# The tiny gate run of a BQNKLS arm must hold this many iteration rows.
+TINY_Q_ROWS = 12
 # The free floor of the 64-cell state (NOTES/team/unregularised/IMPLEMENTATION.md, U8),
 # which the gate must reproduce.
 FREE_FLOOR = 9.870896601755222e-10
@@ -246,8 +248,10 @@ def check_run(arm, record, view, log, sigma_rule=None, tiny=False, settings=True
         failures.append("no stop reason: cut by the wall limit or a crash")
     if "final_control_error" not in record:
         failures.append("no final_control_error: the run did not write its final record")
-    if not tiny and kind not in ("budget", "converged"):
-        failures.append(f"the run ended by {kind!r}, neither the budget nor convergence")
+    if kind == "other":
+        # A method that stops by itself (a line-search failure, ROL's status test) is a
+        # result, not a wrong run; the rule reads it through Run.covers.
+        info.append("the optimiser stopped by itself before the budget")
     failures += [f"recording error: {e}" for e in record.get("recording_errors") or []]
 
     # The fixed walls: no gradient row may move a wall node.
@@ -330,9 +334,10 @@ def _check_tao(spec, record, view, wall_count, tiny, info):
     v = parse_tao_view(view)
     tao_type = spec["optimiser"].split("-")[1]
     expected = {"tao_type": tao_type, "ksp_type": "stcg", "ksp_max_it": spec["krylov_max_it"],
-                "ksp_rtol": KSP_RTOL, "gttol": rule.GRADIENT_RTOL}
+                "ksp_rtol": KSP_RTOL}
     if not tiny:
-        expected["max_it"] = rule.MAX_IT
+        # The gate runs on the tiny state use --gradient-rtol 0 and --max-it 40.
+        expected.update(max_it=rule.MAX_IT, gttol=rule.GRADIENT_RTOL)
     if spec["family"] == "Q":
         expected["pc_type"] = "lmvm"
     else:
@@ -391,6 +396,17 @@ def _check_tao(spec, record, view, wall_count, tiny, info):
                             f"iteration (solve, iterations): {wrong}")
         info.append(f"one-iteration check: {len(walls_only)} of {len(solves)} solves had "
                     "only the walls active")
+        if tiny:
+            # The gate must show more than 10 LMVM updates (the history of 10 wraps), a
+            # run past iteration 7 and at least one solve for the one-iteration check
+            # (plan review finding 2, REVIEW-IMPL finding 4).
+            rows = len(record["iterations"])
+            if rows < TINY_Q_ROWS:
+                failures.append(f"{rows} iteration rows, the tiny gate of a Q arm needs "
+                                f"{TINY_Q_ROWS}")
+            if not walls_only:
+                failures.append("no solve with only the walls active: the one-iteration "
+                                "check did not run")
     info.append(f"{len(solves)} Krylov solves; iterations "
                 f"{[s.get('iterations') for s in solves]}")
     return failures
@@ -473,7 +489,8 @@ def memory_projection(path, limit_gb=MEMORY_LIMIT_GB, hours=MEMORY_HOURS):
 
     Returns:
         dict with the reads, the projected peak at ``hours`` in GB and ``flag``
-        (the projection passes ``limit_gb``).
+        (the projection passes ``limit_gb``, or a read is 0: it found no process
+        of the run).
     """
     reads = []
     for line in Path(path).read_text().splitlines():
@@ -482,6 +499,11 @@ def memory_projection(path, limit_gb=MEMORY_LIMIT_GB, hours=MEMORY_HOURS):
             reads.append({"elapsed": float(tokens[0]), "hwm_gb": int(tokens[1]) / 1024 ** 2,
                           "pbs_mem": tokens[3] if len(tokens) > 3 else None})
     out = {"reads": reads, "projected_gb": None, "flag": False}
+    if any(r["hwm_gb"] == 0 for r in reads):
+        # The read found no process of the run, so the guard cannot see the memory.
+        out["flag"] = True
+        out["zero_read"] = True
+        return out
     if len(reads) >= 2:
         a, b = reads[0], reads[-1]
         slope = (b["hwm_gb"] - a["hwm_gb"]) / (b["elapsed"] - a["elapsed"])
@@ -547,7 +569,7 @@ def floor_values(state, window=rule.WINDOW):
     Returns:
         dict with ``floor_free``, ``floor_pinned``, ``norm_ic``, ``E_floor_free``,
         ``E_floor_pinned``, ``J_floor`` and ``pass_`` (the free floor equals
-        ``FREE_FLOOR`` to 1e-10 relative, and the pinned floor is at or above it).
+        ``FREE_FLOOR`` to 1e-6 relative, and the pinned floor is at or above it).
     """
     _firedrake_path()
     from firedrake import DirichletBC, Function
@@ -573,7 +595,9 @@ def floor_values(state, window=rule.WINDOW):
            "E_floor_pinned": math.sqrt(floor_pinned / problem.norm_ic),
            "J_floor": j_floor}
     out["free_floor_difference"] = abs(floor_free - FREE_FLOOR) / FREE_FLOOR
-    out["pass_"] = floor_pinned >= floor_free and out["free_floor_difference"] < 1e-10
+    # FREE_FLOOR comes from another copy of the reference state on another machine;
+    # the rule needs E_floor to a factor 2 only.
+    out["pass_"] = floor_pinned >= floor_free and out["free_floor_difference"] < 1e-6
     return out
 
 
@@ -685,7 +709,8 @@ def _write(result, path):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    sub = parser.add_subparsers(dest="command", required=True)
+    # No required=True: Python 3.6 of the Gadi login node has no such keyword.
+    sub = parser.add_subparsers(dest="command")
     p = sub.add_parser("records", help="check the run directories under BASE")
     p.add_argument("base")
     p.add_argument("--arms", nargs="+", default=list(rule.ARMS))
@@ -701,6 +726,8 @@ def main(argv=None):
         p.add_argument("state")
         p.add_argument("--json", default=None)
     args = parser.parse_args(argv)
+    if args.command is None:
+        parser.error("name a command")
 
     if args.command == "records":
         sigma_rule = load(args.sigma_json)["sigma"] if args.sigma_json else None

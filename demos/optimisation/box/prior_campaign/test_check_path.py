@@ -306,14 +306,51 @@ def test_each_bqnk_check_fails_when_broken(change, needle):
     assert any(needle in f for f in failures), failures
 
 
-def test_tiny_runs_may_stop_on_the_iteration_limit():
+def tiny_q_record(rows=12, walls_only=True):
+    """A Q record of a tiny gate run: ``rows`` iteration rows, stopped by the limit."""
     record = q_record()
     record["stop_reason"] = "TAO converged reason -2"
-    view = BQNK_VIEW.replace("(max: 5000)", "(max: 40)")
-    assert cp.check_run("Q-L22", record, view, GOOD_Q_LOG, tiny=True)["failures"] == []
-    failures = cp.check_run("Q-L22", record, view, GOOD_Q_LOG)["failures"]
-    assert any("neither the budget" in f for f in failures)
+    record["gradient_rtol"] = 0.0
+    record["iterations"] += [{"iteration": k, "J": 0.01, "control_error": 0.1}
+                             for k in range(2, rows)]
+    if not walls_only:
+        for row in record["iterations"]:
+            for solve in row.get("krylov_solves", []):
+                solve["active"] = 140
+    return record
+
+
+TINY_VIEW = BQNK_VIEW.replace("(max: 5000)", "(max: 40)").replace("gttol=1e-06", "gttol=0.")
+
+
+def test_tiny_runs_may_stop_on_the_iteration_limit():
+    record = tiny_q_record()
+    assert cp.check_run("Q-L22", record, TINY_VIEW, GOOD_Q_LOG, tiny=True)["failures"] == []
+    failures = cp.check_run("Q-L22", record, TINY_VIEW, GOOD_Q_LOG)["failures"]
     assert any("max_it is 40" in f for f in failures)
+    assert any("gttol" in f for f in failures)
+    assert any("gradient_rtol" in f for f in failures)
+
+
+@pytest.mark.parametrize("rows, walls_only, needle", [
+    (11, True, "11 iteration rows"),
+    (12, False, "no solve with only the walls active"),
+])
+def test_tiny_q_run_must_reach_the_conditions_it_tests(rows, walls_only, needle):
+    """REVIEW-IMPL finding 4: more than 10 LMVM updates and one walls-only solve."""
+    record = tiny_q_record(rows, walls_only)
+    failures = cp.check_run("Q-L22", record, TINY_VIEW, GOOD_Q_LOG, tiny=True)["failures"]
+    assert any(needle in f for f in failures), failures
+
+
+@pytest.mark.parametrize("reason", ["TAO converged reason -6", "ROL status test"])
+def test_an_optimiser_that_stops_by_itself_is_not_a_failure(reason):
+    """REVIEW-IMPL finding 2: a line-search failure is a result; only a cut run fails."""
+    record = q_record()
+    record["stop_reason"] = reason
+    result = cp.check_run("Q-L22", record, BQNK_VIEW, GOOD_Q_LOG)
+    assert result["failures"] == []
+    assert any("stopped by itself" in line for line in result["info"])
 
 
 def test_records_command(tmp_path, capsys):
@@ -343,6 +380,18 @@ def test_node_check_on_a_real_run():
     assert out["row0_E"] == pytest.approx(0.3938628339258161, rel=1e-15)
     assert out["first_solve"]["hessian_product"] == "gn"
     assert out["first_solve"]["max_it"] == 100
+
+
+def test_memory_read_of_zero_is_a_flag(tmp_path):
+    path = tmp_path / "memory.txt"
+    path.write_text("3600 0 0 unknown\n14400 0 0 unknown\n")
+    out = cp.memory_projection(path)
+    assert out["flag"] is True and out["zero_read"] is True
+
+
+def test_command_line_needs_a_command():
+    with pytest.raises(SystemExit):
+        cp.main([])
 
 
 @pytest.mark.parametrize("lines, flag, projected", [
