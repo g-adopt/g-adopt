@@ -400,6 +400,14 @@ def test_factory_connectors_share_the_source_and_settings():
         assert conn.gc_collect_frequency == 3
 
 
+@pytest.mark.parametrize(
+    "factory_class", [ConnectorFactory, LithosphereConnectorFactory, PolygonConnectorFactory]
+)
+def test_factory_rejects_an_unknown_connector_keyword(factory_class):
+    with pytest.raises(TypeError, match="interpolaton"):
+        factory_class(interpolaton=InterpolationConfig())
+
+
 def test_factory_forwards_output_arguments():
     factory = LithosphereConnectorFactory()
     lateral_weight = SourceLateralWeight()
