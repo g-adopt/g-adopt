@@ -10,14 +10,10 @@ same age can reuse, and ``gather`` applies that geometry to one channel at a
 time. The source-side cache in ``Source.get_or_build_geometry`` is what actually
 holds the geometry between siblings; see ``gadopt.gplates.sources``.
 
-The geometry has two diagnostic masks so outputs can decide what to do
-where the interpolation is untrustworthy. ``outside_source_range`` for target
+The geometry also carries the mask ``outside_source_range``, True for target
 nodes whose nearest source point is further away than
-``InterpolationConfig.max_source_separation_rad``, which is how a bounded
-source (a continental polygon, say) tells an output to use the "fallback" value.
-``neighbor_coverage`` decides the fraction of the
-queried neighbors that fell inside that range, which fades smoothly to zero
-across the edge of a source cloud.
+``InterpolationConfig.max_source_separation_rad``. That mask is how a bounded
+source, a continental polygon for example, tells an output to use its fallback.
 """
 
 
@@ -167,9 +163,8 @@ class SphericalKNNInterpolator:
             target_coords: Target node coordinates, shape ``(n_target, 3)``.
 
         Returns:
-            A dictionary with the neighbor indices ``idx``, the masks
-            ``outside_source_range`` and ``neighbor_coverage``, and a ``k1``
-            flag. When ``k1`` is False the geometry also carries the normalised
+            A dictionary with the neighbor indices ``idx``, the mask
+            ``outside_source_range``, and a ``k1`` flag. When ``k1`` is False the geometry also carries the normalised
             ``weights``. Should be treated as read-only.
         """
         chord_threshold = _angle_to_chord(self.config.max_source_separation_rad)
@@ -185,19 +180,13 @@ class SphericalKNNInterpolator:
         source_chord_distances, idx = tree.query(unit_target, k=k)
 
         if k == 1:
-            within = source_chord_distances <= chord_threshold
-            outside_source_range = source_chord_distances > chord_threshold
-            neighbor_coverage = within.astype(float)
             return {
                 "k1": True,
                 "idx": idx,
-                "outside_source_range": outside_source_range,
-                "neighbor_coverage": neighbor_coverage,
+                "outside_source_range": source_chord_distances > chord_threshold,
             }
 
         outside_source_range = source_chord_distances[:, 0] > chord_threshold
-        # Neighbor coverage is zero when the nearest source point is out of range.
-        neighbor_coverage = np.mean(source_chord_distances <= chord_threshold, axis=1)
 
         if self.config.kernel == "gaussian":
             gaussian_chord_width = 2.0 * np.sin(self.config.gaussian_width_rad / 2.0)
@@ -222,7 +211,6 @@ class SphericalKNNInterpolator:
             "k1": False,
             "idx": idx,
             "outside_source_range": outside_source_range,
-            "neighbor_coverage": neighbor_coverage,
             "weights": weights,
         }
 

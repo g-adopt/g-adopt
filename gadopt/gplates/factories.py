@@ -19,25 +19,17 @@ a source after a connector exists would leave the two disagreeing about which
 points they read, so the factory refuses instead.
 """
 
-from mpi4py import MPI
-from typing import TYPE_CHECKING
 from functools import cached_property
 
 from .connectors import ScalarFieldConnector
-from .interpolation import InterpolationConfig
 from .outputs import (
     HalfSpaceCoolingGeotherm,
     BoundedLinearGeotherm,
-    MeshConfig,
     OutputStrategy,
     BoundedLayerIndicator,
     GlobalLayerIndicator,
 )
 from .sources import PointCloudSource, Source
-
-if TYPE_CHECKING:
-    from gtrack.age_sources import AgeCloudSource
-    from .gplates import pyGplatesConnector
 
 __all__ = [
     "ConnectorFactory",
@@ -58,12 +50,9 @@ class ConnectorFactory:
         output_class: Output class that ``create_indicator_output`` instantiates.
         geotherm_output_class: Output class that ``create_geotherm_output``
             instantiates.
-        mesh: ``MeshConfig`` forwarded to every ``ScalarFieldConnector`` this
-            factory creates.
-        interpolation: ``InterpolationConfig`` forwarded to every
-            ``ScalarFieldConnector`` this factory creates.
-        gc_collect_frequency: Forwarded to every ``ScalarFieldConnector`` this
-            factory creates; see ``ScalarFieldConnector`` for the semantics.
+        **connector_kwargs: Keyword arguments for every
+            ``ScalarFieldConnector`` this factory creates: ``mesh``,
+            ``interpolation`` and ``gc_collect_frequency``.
 
     Examples:
         >>> factory = ConnectorFactory()
@@ -85,10 +74,7 @@ class ConnectorFactory:
         source_class: type[Source] | None = None,
         output_class: type[OutputStrategy] | None = None,
         geotherm_output_class: type[OutputStrategy] | None = None,
-        *,
-        mesh: MeshConfig | None = None,
-        interpolation: InterpolationConfig | None = None,
-        gc_collect_frequency: int | None = 10,
+        **connector_kwargs,
     ):
         self._source_class = source_class
         self._output_class = output_class
@@ -96,9 +82,7 @@ class ConnectorFactory:
         self._source: Source | None = None
         self._output: OutputStrategy | None = None
         self._geotherm_output: OutputStrategy | None = None
-        self._mesh = mesh
-        self._interpolation = interpolation
-        self._gc_collect_frequency = gc_collect_frequency
+        self._connector_kwargs = connector_kwargs
 
     @property
     def source(self):
@@ -176,6 +160,27 @@ class ConnectorFactory:
             raise TypeError("The geotherm output class is not configured.")
         self.geotherm_output = self._geotherm_output_class(**output_kwargs)
 
+    def _build_connector(self, output: OutputStrategy | None, name: str):
+        """Pair the shared source with one output in a new connector.
+
+        Args:
+            output: The output in the slot that ``name`` describes.
+            name: ``"indicator"`` or ``"geotherm"``, for the error message.
+
+        Raises:
+            RuntimeError: If the source or the output is missing.
+        """
+        if self._source is None:
+            raise RuntimeError(
+                f"A source must be created or assigned before you access the {name}"
+            )
+        if output is None:
+            raise RuntimeError(
+                f"The {name} output must be created or assigned before you access "
+                f"the {name}"
+            )
+        return ScalarFieldConnector(self._source, output, **self._connector_kwargs)
+
     @cached_property
     def indicator(self):
         """Return the indicator connector, building it on first access.
@@ -191,23 +196,7 @@ class ConnectorFactory:
         Raises:
             RuntimeError: If the source or the indicator output is missing.
         """
-        if self._source is None:
-            raise RuntimeError(
-                "A source must be created or assigned before you access the indicator"
-            )
-        if self._output is None:
-            raise RuntimeError(
-                "An output must be created or assigned before you access the indicator"
-            )
-        # The connector validates the pairing because callers can bypass this
-        # factory and create a connector directly.
-        return ScalarFieldConnector(
-            self._source,
-            self._output,
-            mesh=self._mesh,
-            interpolation=self._interpolation,
-            gc_collect_frequency=self._gc_collect_frequency,
-        )
+        return self._build_connector(self._output, "indicator")
 
     @cached_property
     def geotherm(self):
@@ -220,21 +209,7 @@ class ConnectorFactory:
         Raises:
             RuntimeError: If the source or the geotherm output is missing.
         """
-        if self._source is None:
-            raise RuntimeError(
-                "A source must be created or assigned before you access the geotherm"
-            )
-        if self._geotherm_output is None:
-            raise RuntimeError(
-                "A geotherm output must be created or assigned before you access the geotherm"
-            )
-        return ScalarFieldConnector(
-            self._source,
-            self._geotherm_output,
-            mesh=self._mesh,
-            interpolation=self._interpolation,
-            gc_collect_frequency=self._gc_collect_frequency,
-        )
+        return self._build_connector(self._geotherm_output, "geotherm")
 
 
 class LithosphereConnectorFactory(ConnectorFactory):
@@ -246,45 +221,17 @@ class LithosphereConnectorFactory(ConnectorFactory):
     classes.
 
     Args:
-        mesh: ``MeshConfig`` forwarded to every ``ScalarFieldConnector`` this
-            factory creates.
-        interpolation: ``InterpolationConfig`` forwarded to every
+        **connector_kwargs: Keyword arguments for every
             ``ScalarFieldConnector`` this factory creates.
-        gc_collect_frequency: Forwarded to every ``ScalarFieldConnector`` this
-            factory creates; see ``ScalarFieldConnector`` for the semantics.
     """
 
-    def __init__(
-        self,
-        *,
-        mesh: MeshConfig | None = None,
-        interpolation: InterpolationConfig | None = None,
-        gc_collect_frequency: int | None = 10,
-    ):
+    def __init__(self, **connector_kwargs):
         super().__init__(
             PointCloudSource,
             GlobalLayerIndicator,
             HalfSpaceCoolingGeotherm,
-            mesh=mesh,
-            interpolation=interpolation,
-            gc_collect_frequency=gc_collect_frequency,
+            **connector_kwargs,
         )
-
-    def create_source(
-        self,
-        producer: "AgeCloudSource",
-        gplates_connector: "pyGplatesConnector",
-        *,
-        comm: MPI.Comm = MPI.COMM_WORLD,
-    ):
-        """Create the shared source from a gtrack lithosphere producer.
-
-        Args:
-            producer: gtrack source satisfying the ``AgeCloudSource`` protocol.
-            gplates_connector: Plate-model time mapping and maximum age.
-            comm: MPI communicator for the source broadcast.
-        """
-        super().create_source(producer, gplates_connector, comm=comm)
 
 
 class PolygonConnectorFactory(ConnectorFactory):
@@ -297,42 +244,14 @@ class PolygonConnectorFactory(ConnectorFactory):
     classes.
 
     Args:
-        mesh: ``MeshConfig`` forwarded to every ``ScalarFieldConnector`` this
-            factory creates.
-        interpolation: ``InterpolationConfig`` forwarded to every
+        **connector_kwargs: Keyword arguments for every
             ``ScalarFieldConnector`` this factory creates.
-        gc_collect_frequency: Forwarded to every ``ScalarFieldConnector`` this
-            factory creates; see ``ScalarFieldConnector`` for the semantics.
     """
 
-    def __init__(
-        self,
-        *,
-        mesh: MeshConfig | None = None,
-        interpolation: InterpolationConfig | None = None,
-        gc_collect_frequency: int | None = 10,
-    ):
+    def __init__(self, **connector_kwargs):
         super().__init__(
             PointCloudSource,
             BoundedLayerIndicator,
             BoundedLinearGeotherm,
-            mesh=mesh,
-            interpolation=interpolation,
-            gc_collect_frequency=gc_collect_frequency,
+            **connector_kwargs,
         )
-
-    def create_source(
-        self,
-        producer: "AgeCloudSource",
-        gplates_connector: "pyGplatesConnector",
-        *,
-        comm: MPI.Comm = MPI.COMM_WORLD,
-    ):
-        """Create the shared source from a gtrack polygon producer.
-
-        Args:
-            producer: gtrack source satisfying the ``AgeCloudSource`` protocol.
-            gplates_connector: Plate-model time mapping and maximum age.
-            comm: MPI communicator for the source broadcast.
-        """
-        super().create_source(producer, gplates_connector, comm=comm)

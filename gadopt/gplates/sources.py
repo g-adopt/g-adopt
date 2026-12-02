@@ -22,30 +22,21 @@ caught or broadcast, and the job is expected to end.
 
 
 from abc import ABC, abstractmethod
-from pathlib import Path
 from collections.abc import Callable
 from typing import TYPE_CHECKING
 
 import numpy as np
-import numpy.typing as npt
 from mpi4py import MPI
 
-from gtrack import PointCloud
 from gtrack.age_sources import AgeCloudSource
 
 if TYPE_CHECKING:
     from .gplates import pyGplatesConnector
 
 __all__ = [
-    "CloudDataType",
     "PointCloudSource",
     "Source",
 ]
-
-# This alias matches the inputs that ``gtrack.PointCloud.from_data`` accepts.
-CloudDataType = (
-    PointCloud | tuple[npt.ArrayLike, npt.ArrayLike] | str | Path | int | float
-)
 
 
 # ---------------------------------------------------------------------------
@@ -85,9 +76,6 @@ class Source(ABC):
     # The geometry cache is local to each rank and geological age.
     _interp_geometry_cache: dict | None = None
 
-    # gtrack and pyGPlates load their resources on the first prepare call.
-    _loaded: bool = False
-
     @abstractmethod
     def _compute_sources(self, age: float) -> dict[str, np.ndarray]:
         """Return ``xyz`` and every channel in ``provides``, on rank zero.
@@ -98,22 +86,6 @@ class Source(ABC):
         Returns:
             Arrays keyed by channel name, including ``xyz``.
         """
-
-    def _load(self) -> None:
-        """Load rank-zero resources once before the first calculation.
-
-        Loading is deferred to the first ``prepare`` rather than done in
-        ``__init__``, so that constructing a Source is cheap and needs no
-        reconstruction data on disk.
-        """
-        pass
-
-    def _ensure_loaded(self) -> None:
-        """Load resources on rank zero and update the flag on all ranks."""
-        if not self._loaded:
-            if self._is_root:
-                self._load()
-            self._loaded = True
 
     def prepare(self, age: float) -> dict[str, np.ndarray]:
         """Return the source arrays at one age, on every rank in ``comm``.
@@ -134,7 +106,6 @@ class Source(ABC):
                 and abs(self._cached_age - age) < self.delta_t):
             return self._cached_dict
 
-        self._ensure_loaded()
         sources = self._compute_sources(age) if self._is_root else None
         sources = self.comm.bcast(sources, root=0)
 

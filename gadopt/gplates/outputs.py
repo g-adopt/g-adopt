@@ -85,6 +85,18 @@ class MeshConfig:
             raise ValueError(f"depth_scale must be positive, got {self.depth_scale}")
 
 
+def _require_positive(name: str, value: float) -> None:
+    """Raise a ``ValueError`` naming the parameter if ``value`` is not positive."""
+    if value <= 0:
+        raise ValueError(f"{name} must be positive, got {value}")
+
+
+def _require_non_negative(name: str, value: float) -> None:
+    """Raise a ``ValueError`` naming the parameter if ``value`` is negative."""
+    if value < 0:
+        raise ValueError(f"{name} must be non-negative, got {value}")
+
+
 # Geotherm functions (used by HalfSpaceCoolingGeotherm / LinearGeotherm)
 def ocean_erf_normalized(
     depth_m: npt.ArrayLike,
@@ -261,16 +273,7 @@ class LateralWeight(ABC):
 
 
 class RadialTransition(ABC):
-    """Shape the indicator in radius around the base of the layer.
-
-    A subclass declares in ``requires`` the source channels its ``step``
-    reads, in the same way an ``OutputStrategy`` does.
-
-    Attributes:
-        requires: Source channels the strategy reads.
-    """
-
-    requires: frozenset[str]
+    """Shape the indicator in radius around the base of the layer."""
 
     @abstractmethod
     def step(
@@ -378,14 +381,8 @@ class RadialQuinticTransition(RadialTransition):
         ValueError: If the width is not positive.
     """
 
-    requires = frozenset()
-
     def __init__(self, base_transition_width_km: float = 10.0):
-        if base_transition_width_km <= 0:
-            raise ValueError(
-                "base_transition_width_km must be positive, "
-                f"got {base_transition_width_km}"
-            )
+        _require_positive("base_transition_width_km", base_transition_width_km)
         self.base_transition_width_km = base_transition_width_km
 
     def step(
@@ -414,10 +411,7 @@ class FixedBaseDepth(BaseDepth):
     requires = frozenset()
 
     def __init__(self, fixed_base_depth_km: float):
-        if fixed_base_depth_km <= 0:
-            raise ValueError(
-                f"fixed_base_depth_km must be positive, got {fixed_base_depth_km}"
-            )
+        _require_positive("fixed_base_depth_km", fixed_base_depth_km)
         self.fixed_base_depth_km = fixed_base_depth_km
 
     def base_r(
@@ -443,11 +437,7 @@ class InterpolatedBaseDepth(BaseDepth):
     requires = frozenset({"thickness"})
 
     def __init__(self, fallback_thickness_km: float = FALLBACK_THICKNESS_KM):
-        if fallback_thickness_km < 0:
-            raise ValueError(
-                f"fallback_thickness_km must be non-negative, "
-                f"got {fallback_thickness_km}"
-            )
+        _require_non_negative("fallback_thickness_km", fallback_thickness_km)
         self.fallback_thickness_km = fallback_thickness_km
 
     def base_r(
@@ -486,14 +476,7 @@ class MembershipCorrectedBaseDepth(BaseDepth):
         mesh: MeshConfig,
     ) -> np.ndarray | float:
         membership = _clip_membership(interpolated, outside_source_range)
-        covered = membership > MEMBERSHIP_FLOOR
-        thickness_km = np.where(
-            covered,
-            interpolated["masked_thickness"] / np.maximum(
-                membership, MEMBERSHIP_FLOOR
-            ),
-            0.0,
-        )
+        thickness_km = _recover_thickness(interpolated, membership)
         return mesh.r_outer - thickness_km / mesh.depth_scale
 
 
@@ -605,11 +588,7 @@ class LayerIndicator(OutputStrategy):
         self.radial_transition = radial_transition
         self.base_depth = base_depth
         self.lateral_weight = lateral_weight
-        self.requires = (
-            radial_transition.requires
-            | base_depth.requires
-            | lateral_weight.requires
-        )
+        self.requires = base_depth.requires | lateral_weight.requires
 
     def compute(
         self,
@@ -647,8 +626,7 @@ class GlobalLayerIndicator(LayerIndicator):
             kilometres. If None, the ``thickness`` channel sets each base
             depth.
         fallback_thickness_km: Thickness used outside the source range, in
-            kilometres. Validated but never read when ``fixed_base_depth_km``
-            is set.
+            kilometres. Ignored when ``fixed_base_depth_km`` is set.
         lateral_weight: Lateral-weight strategy. Defaults to
             ``UniformLateralWeight``, which returns one everywhere.
 
@@ -665,18 +643,6 @@ class GlobalLayerIndicator(LayerIndicator):
         fallback_thickness_km: float = FALLBACK_THICKNESS_KM,
         lateral_weight: LateralWeight | None = None,
     ):
-        # Validate here so the messages and their order match the historical
-        # contract, including validating fallback_thickness_km even when a fixed
-        # base means it is never read.
-        if fixed_base_depth_km is not None and fixed_base_depth_km <= 0:
-            raise ValueError(
-                f"fixed_base_depth_km must be positive, got {fixed_base_depth_km}"
-            )
-        if fallback_thickness_km < 0:
-            raise ValueError(
-                f"fallback_thickness_km must be non-negative, "
-                f"got {fallback_thickness_km}"
-            )
         base = (FixedBaseDepth(fixed_base_depth_km) if fixed_base_depth_km is not None
                 else InterpolatedBaseDepth(fallback_thickness_km))
         if lateral_weight is None:
@@ -692,7 +658,6 @@ class GlobalLayerIndicator(LayerIndicator):
         self.base_transition_width_km = base_transition_width_km
         self.fixed_base_depth_km = fixed_base_depth_km
         self.fallback_thickness_km = fallback_thickness_km
-        self.lateral_weight = lateral_weight
 
 
 class BoundedLayerIndicator(LayerIndicator):
@@ -725,10 +690,6 @@ class BoundedLayerIndicator(LayerIndicator):
         *,
         fixed_base_depth_km: float | None = None,
     ):
-        if fixed_base_depth_km is not None and fixed_base_depth_km <= 0:
-            raise ValueError(
-                f"fixed_base_depth_km must be positive, got {fixed_base_depth_km}"
-            )
         base = (FixedBaseDepth(fixed_base_depth_km) if fixed_base_depth_km is not None
                 else MembershipCorrectedBaseDepth())
         super().__init__(
@@ -773,20 +734,9 @@ class HalfSpaceCoolingGeotherm(OutputStrategy):
         fallback_age_myr: float = 500.0,
         geotherm: Callable | None = None,
     ):
-        if thermal_diffusivity_m2_per_s <= 0:
-            raise ValueError(
-                "thermal_diffusivity_m2_per_s must be positive, "
-                f"got {thermal_diffusivity_m2_per_s}"
-            )
-        if fallback_thickness_km < 0:
-            raise ValueError(
-                f"fallback_thickness_km must be non-negative, "
-                f"got {fallback_thickness_km}"
-            )
-        if fallback_age_myr <= 0:
-            raise ValueError(
-                f"fallback_age_myr must be positive, got {fallback_age_myr}"
-            )
+        _require_positive("thermal_diffusivity_m2_per_s", thermal_diffusivity_m2_per_s)
+        _require_non_negative("fallback_thickness_km", fallback_thickness_km)
+        _require_positive("fallback_age_myr", fallback_age_myr)
         self.thermal_diffusivity_m2_per_s = thermal_diffusivity_m2_per_s
         self.fallback_thickness_km = fallback_thickness_km
         self.fallback_age_myr = fallback_age_myr
@@ -842,11 +792,7 @@ class LinearGeotherm(OutputStrategy):
         fallback_thickness_km: float = FALLBACK_THICKNESS_KM,
         geotherm: Callable | None = None,
     ):
-        if fallback_thickness_km < 0:
-            raise ValueError(
-                f"fallback_thickness_km must be non-negative, "
-                f"got {fallback_thickness_km}"
-            )
+        _require_non_negative("fallback_thickness_km", fallback_thickness_km)
         self.fallback_thickness_km = fallback_thickness_km
         self._geotherm = geotherm or continental_linear
 
@@ -921,8 +867,4 @@ class MembershipField(OutputStrategy):
         outside_source_range: np.ndarray,
         mesh: MeshConfig,
     ) -> np.ndarray:
-        # np.clip returns a new array, so the in-place assignment below does
-        # not modify the interpolated input.
-        frac = np.clip(interpolated["membership"], 0.0, 1.0)
-        frac[outside_source_range] = 0.0
-        return frac
+        return _clip_membership(interpolated, outside_source_range)
