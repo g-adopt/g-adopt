@@ -74,7 +74,7 @@ and the files below. The rule is `../path_rule.py`, and the checks are
 | `path_flags.sh` | The flags of the 16 arms (`arm_args <arm>`) and their order of submission (`PATH_ARMS`). `../test_path_rule.py` checks that they equal `path_rule.ARMS`. |
 | `gates_path.pbs` | The gate job: sigma of the Gauss-Newton rule, the floors, P0 against the parent copy, P2 and P3, every arm on the tiny state for 40 iterations with `check_path.py records --tiny`, P7, P8 against `a-pinned-c.json`, the timing and four 64-cell smoke runs with their peak memory. 12 GB, 6 h. |
 | `inverse_path.pbs` | One run with the arguments of `<run directory>/args`. 12 GB, 24 h. It reads its own memory at 1 h and 4 h into `memory.txt` and projects it to 24 h. |
-| `submit_path.sh` | Submits phase `gates` or `runs`. Runs on a Gadi login node. |
+| `submit_path.sh` | Submits phase `gates` or `runs`. Runs on a Gadi login node. `ENV_FILE` set before it goes into every job; the `runs` phase needs it set and equal to the `### environment` line of `gates/pbs.log`. |
 
 | item | location |
 |---|---|

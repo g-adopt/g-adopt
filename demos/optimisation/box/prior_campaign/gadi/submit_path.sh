@@ -20,6 +20,10 @@
 #   or an argument file (submitted before). Q-L22-S takes its sigma from
 #   gates/sigma.json. OPTIONS_LEFT=0 in the environment of this script runs the jobs
 #   without PETSC_OPTIONS=-options_left.
+# ENV_FILE in the environment of this script names the environment file of the jobs
+#   (job_env.sh uses the accepted file on /g/data when it is empty). qsub passes only
+#   the variables of its -v list, so the script adds it there. The runs phase needs
+#   ENV_FILE set and equal to the file of the "### environment" line of gates/pbs.log.
 #
 # The rule (path_rule.py, committed with its tests before any run; nobody reads a run
 # record, except for the node check of check_path.py node, before every run has state
@@ -39,6 +43,12 @@ GADI_DIR=$CODE/demos/optimisation/box/prior_campaign/gadi
 source "$GADI_DIR/path_flags.sh"
 PATH_BASE=${PATH_BASE:-/scratch/nm03/sg8812/hessian/path-study}
 mkdir -p "$PATH_BASE"
+ENV_FILE=${ENV_FILE:-}
+if [ -n "$ENV_FILE" ] && [ ! -r "$ENV_FILE" ]; then
+    echo "ENV_FILE $ENV_FILE is not readable" >&2
+    exit 2
+fi
+ENV_VAR=${ENV_FILE:+,ENV_FILE=$ENV_FILE}
 
 submit_arm() {
     # $1: the arm. Prints the job id.
@@ -57,7 +67,7 @@ submit_arm() {
     args=$(arm_args "$arm") || return 1
     mkdir -p "$out"
     printf '%s\n' "$args" > "$out/args"
-    qsub -v CODE="$CODE",OUT="$out",OPTIONS_LEFT="${OPTIONS_LEFT:-1}" -N "ps-$arm" \
+    qsub -v CODE="$CODE",OUT="$out",OPTIONS_LEFT="${OPTIONS_LEFT:-1}$ENV_VAR" -N "ps-$arm" \
         -o "$out/pbs.log" "$GADI_DIR/inverse_path.pbs"
 }
 
@@ -72,9 +82,10 @@ gates)
         exit 1
     fi
     mkdir -p "$PATH_BASE/gates"
-    g=$(qsub -v CODE="$CODE",PARENT="$PARENT",OUT="$PATH_BASE/gates" \
+    g=$(qsub -v CODE="$CODE",PARENT="$PARENT",OUT="$PATH_BASE/gates$ENV_VAR" \
         -o "$PATH_BASE/gates/pbs.log" "$GADI_DIR/gates_path.pbs")
-    echo "$g $CODE $(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$PATH_BASE/gates/SUBMITTED"
+    echo "$g $CODE ${ENV_FILE:-default} $(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+        > "$PATH_BASE/gates/SUBMITTED"
     echo "gates: $g (in $PATH_BASE/gates)"
     ;;
 runs)
@@ -83,6 +94,10 @@ runs)
     grep -q '^complete ' "$STATUS" || { echo "the gate job did not finish ($STATUS)" >&2; exit 1; }
     cmp -s "$CODE/CODE_STATE" "$PATH_BASE/gates/CODE_STATE" \
         || { echo "the gate job ran another code copy than $CODE" >&2; exit 1; }
+    [ -n "$ENV_FILE" ] || { echo "set ENV_FILE to the environment file of the gate job" >&2; exit 1; }
+    GATE_ENV=$(sed -n 's/^### environment //p' "$PATH_BASE/gates/pbs.log" 2>/dev/null | head -n 1)
+    [ "$GATE_ENV" = "$ENV_FILE" ] \
+        || { echo "the gate job used '$GATE_ENV', not ENV_FILE $ENV_FILE" >&2; exit 1; }
     if awk '$2 != 0 {bad = 1} END {exit !bad}' "$STATUS"; then
         echo "a gate part failed:" >&2
         awk '$2 != 0' "$STATUS" >&2
