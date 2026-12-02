@@ -1,27 +1,35 @@
 r"""Soil curve models for the Richards equation.
 
 This module implements soil-water retention and hydraulic conductivity
-relationships for unsaturated flow. Each model maps the pressure head $h$ to the
-volumetric moisture content $\theta(h)$, the hydraulic conductivity $K(h)$ and
-the specific moisture capacity $C(h) = d\theta/dh$. All three are returned as
-UFL expressions, so they enter variational forms directly and are
-differentiated by UFL for the Newton Jacobian and by pyadjoint for gradients.
+relationships for variably saturated flow. Each model maps the pressure head $h$
+to the volumetric moisture content $\theta(h)$, the hydraulic conductivity
+$K(h)$ and the specific moisture capacity $C(h) = d\theta/dh$.
 
 References:
     Haverkamp, R., Vauclin, M., Touma, J., Wierenga, P. J. and Vachaud, G.
         (1977). A comparison of numerical simulation models for one-dimensional
         infiltration. Soil Science Society of America Journal 41, 285-294.
+        doi:10.2136/sssaj1977.03615995004100020024x
     van Genuchten, M. Th. (1980). A closed-form equation for predicting the
         hydraulic conductivity of unsaturated soils. Soil Science Society of
-        America Journal 44, 892-898.
+        America Journal 44, 892-898. doi:10.2136/sssaj1980.03615995004400050002x
     Mualem, Y. (1976). A new model for predicting the hydraulic conductivity
         of unsaturated porous media. Water Resources Research 12, 513-522.
+        doi:10.1029/WR012i003p00513
+    Vogel, T., van Genuchten, M. Th. and Cislerova, M. (2000). Effect of the
+        shape of the soil hydraulic functions near saturation on
+        variably-saturated flow predictions. Advances in Water Resources 24,
+        133-144. doi:10.1016/S0309-1708(00)00037-3
+    Ippisch, O., Vogel, H.-J. and Bastian, P. (2006). Validity limits for the
+        van Genuchten-Mualem model and implications for parameter estimation
+        and numerical simulation. Advances in Water Resources 29, 1780-1789.
+        doi:10.1016/j.advwatres.2005.12.011
     Gardner, W. R. (1958). Some steady-state solutions of the unsaturated
         moisture flow equation with application to evaporation from a water
-        table. Soil Science 85, 228-232.
+        table. Soil Science 85, 228-232. doi:10.1097/00010694-195804000-00006
     Tracy, F. T. (2006). Clean two- and three-dimensional analytical solutions
         of Richards' equation for testing numerical solvers. Water Resources
-        Research 42, W08503.
+        Research 42, W08503. doi:10.1029/2005WR004638
 """
 
 from abc import ABC, abstractmethod
@@ -35,6 +43,7 @@ __all__ = [
     "SoilCurve",
     "HaverkampCurve",
     "VanGenuchtenCurve",
+    "ModifiedVanGenuchtenCurve",
     "ExponentialCurve",
 ]
 
@@ -43,50 +52,48 @@ class SoilCurve(ABC):
     r"""Abstract base class for soil curve models.
 
     The pressure head $h$ is the pressure relative to atmospheric pressure,
-    expressed as a height of water. For $h \le 0$ the soil is unsaturated and the
-    model's closed forms apply. For $h > 0$ the soil is saturated and every curve
-    is clamped to $\theta = \theta_s$, $K = K_s$ and $C = 0$.
+    expressed as a height of water. Each model has a saturation head: 0 for most
+    models, and the air-entry head $h_e$ for `ModifiedVanGenuchtenCurve`. Below
+    it the soil is unsaturated and the model's closed forms apply. Above it the
+    soil is saturated and every curve is clamped to $\theta = \theta_s$,
+    $K = K_s$ and $C = 0$. At the saturation head itself, the models with
+    saturation head 0 use the closed forms (they switch at $h \le 0$), and
+    `ModifiedVanGenuchtenCurve` uses the clamped values (it switches at
+    $h < h_e$).
 
     Every model provides `moisture_content`, `hydraulic_conductivity` and
     `specific_moisture_capacity`, plus `effective_saturation`, which is derived
     from the moisture content.
 
     Parameter types. Each physical parameter (in this class and in the
-    subclasses) accepts three kinds of value, which decide how it can be used:
+    subclasses) accepts five kinds of value, which decide how it can be used:
 
-    - A Python or NumPy number is stored as a `firedrake.Constant`. It is a
+    - A Python or NumPy number is stored as a new `firedrake.Constant`. It is a
       fixed value of the model and cannot be a pyadjoint control.
+    - A `firedrake.Constant` is stored by reference. It is a fixed value of the
+      model.
     - A `firedrake.Function` on a Real ("R") space is a single scalar that can
       be a pyadjoint control, for example to invert for one soil parameter.
-    - A `firedrake.Function` on a mesh function space, or any scalar UFL
-      expression, describes a spatially varying (heterogeneous) soil. It is
-      stored by reference and can also be a control.
+    - A `firedrake.Function` on a mesh function space describes a spatially
+      varying (heterogeneous) soil. It is stored by reference and can be a
+      control.
+    - A scalar UFL expression, for example one built from such a Function, also
+      describes a heterogeneous soil and is stored by reference. It cannot be a
+      control itself, but the curves are differentiable with respect to the
+      Functions that it is built from.
 
     Range checks (for example $K_s > 0$, or $n > 1$ for van Genuchten) apply to
-    the first two kinds, whose values are known when the curve is built. A
+    the first three kinds, whose values are known when the curve is built. A
     spatially varying parameter is not checked.
 
     Regularisation at the water table. The van Genuchten and Haverkamp curves
-    raise a magnitude ($|\alpha h|$ or $|h|$) to a non-integer power. The UFL
-    derivative of that power is unbounded at exactly $h = 0$ (it evaluates to
-    `Inf`, and to `NaN` after multiplication by `sign(0)`), which would make the
-    Newton Jacobian and the pyadjoint gradient `NaN` whenever a degree of freedom
-    sits exactly on the water table. To keep the derivative finite, the
-    magnitude $|x|$ is replaced by $\sqrt{x^2 + (\epsilon s)^2}$, where
-    $\epsilon$ is `reg_eps` and $s$ is the natural scale of $x$ for that curve.
-    Away from $h = 0$ the curves change by $O(\epsilon^2)$ relative to the exact
-    forms. At $h = 0$ itself the regularised value differs from the saturated
-    clamp by an amount that depends on the exponent. For $\theta$ of both models
-    and $K$ of Haverkamp the difference is $O(\epsilon^{\beta})$, $O(\epsilon^n)$
-    or $O(\epsilon^{\gamma})$ and negligible. For the van Genuchten conductivity
-    it is $K(0)/K_s \approx (1 - \epsilon^{\,n-1})^2$, which is not negligible for
-    $n$ close to 1: with the default $\epsilon = 10^{-6}$ it is 0.51 at
-    $n = 1.09$, 0.88 at $n = 1.2$, 0.973 at $n = 1.31$ and 0.998 at $n = 1.5$.
-    This is a property of the van Genuchten-Mualem conductivity, whose exact
-    derivative at $h = 0$ is unbounded for $n < 2$: any regularisation that
-    bounds the derivative must change the value near $h = 0$. Set
-    `reg_eps=0` to recover the exact forms, with unbounded derivatives at
-    $h = 0$.
+    raise a magnitude ($|\alpha h|$ or $|h|$) to a non-integer power, whose
+    derivative is unbounded at $h = 0$. The curves replace $|x|$ by
+    $\sqrt{x^2 + (\epsilon s)^2}$, where $\epsilon$ is `reg_eps` and $s$ is the
+    natural scale of $x$ for that curve. Away from $h = 0$ this changes the
+    curves by $O(\epsilon^2)$. Set `reg_eps=0` to recover the exact forms. For
+    soils with $n$ close to 1, use `ModifiedVanGenuchtenCurve`, which needs no
+    regularisation.
 
     Attributes:
         theta_r: Residual water content $\theta_r$ $[L^3/L^3]$.
@@ -130,10 +137,10 @@ class SoilCurve(ABC):
                 Real-space Function) is out of range, if theta_s <= theta_r, or
                 if a parameter is not a scalar.
         """
-        # reg_eps is a numerical setting of the discretisation, not a physical
-        # parameter, so it stays a plain float. Keeping it out of the UFL form
-        # makes the zero test in _reg_abs exact and honest: the choice between
-        # the regularised and the exact magnitude is made here, once.
+        # reg_eps is a Python float so that _reg_abs can choose, when the form is
+        # built, between the exact abs(x) for reg_eps == 0 and the regularised
+        # form. With a UFL Constant that test cannot run, and reg_eps = 0 would
+        # give sqrt(x^2 + 0), whose derivative at x = 0 is undefined.
         reg_eps = float(reg_eps)
         if reg_eps < 0.0:
             raise ValueError(f"{type(self).__name__}: reg_eps must be >= 0, got {reg_eps}")
@@ -168,8 +175,9 @@ class SoilCurve(ABC):
 
         Args:
             name: Parameter name, used in error messages.
-            value: A number, a Real-space Function, a mesh Function or a UFL
-                expression (see "Parameter types" in the class docstring).
+            value: A number, a Constant, a Real-space Function, a mesh Function
+                or a UFL expression (see "Parameter types" in the class
+                docstring).
             condition: Function of a NumPy array of values that returns a boolean
                 array, True where the value is valid.
             requirement: Human-readable form of the condition for the error
@@ -203,17 +211,19 @@ class SoilCurve(ABC):
 
     @staticmethod
     def _known_values(expr: ufl.core.expr.Expr) -> np.ndarray | None:
-        """Return the values of a parameter that is known when the curve is built.
+        """Return the value of a parameter for the range checks, or None.
 
-        A `firedrake.Constant` and a Function on a Real space hold one value each,
-        the same on every MPI rank. A spatially varying Function or a general
-        UFL expression has no single value, and the range checks skip it.
+        A `firedrake.Constant` or a Function on a Real space has one value when
+        the curve is built (the same on every MPI rank). This method returns
+        that value so that the range checks can run. A spatially varying
+        parameter (a mesh Function or a UFL expression) has no single value.
+        This method returns None for it, and the range checks skip it.
 
         Args:
             expr: The parameter as a UFL expression.
 
         Returns:
-            A 1-D NumPy array of values, or None if the values are not known.
+            A 1-D NumPy array that holds the value, or None.
         """
         if isinstance(expr, fd.Constant):
             return np.atleast_1d(np.asarray(expr.values(), dtype=float))
@@ -268,20 +278,18 @@ class SoilCurve(ABC):
             Hydraulic conductivity $K$ $[L/T]$, between 0 and $K_s$.
         """
 
-    @abstractmethod
     def specific_moisture_capacity(self, h: ufl.core.expr.Expr) -> ufl.core.expr.Expr:
         r"""Specific moisture capacity $C(h) = d\theta/dh$.
-
-        Each model writes $C$ out by hand. It is the exact derivative of the
-        model's (regularised) `moisture_content`, and is cheaper to evaluate
-        than the expression UFL would build by differentiating $\theta$.
 
         Args:
             h: Pressure head $[L]$, a UFL expression.
 
         Returns:
-            Specific moisture capacity $C$ $[L^{-1}]$, >= 0, and 0 for $h > 0$.
+            Specific moisture capacity $C$ $[L^{-1}]$, >= 0, and 0 on the
+            saturated side.
         """
+        h = ufl.variable(h)
+        return ufl.diff(self.moisture_content(h), h)
 
     def effective_saturation(self, h: ufl.core.expr.Expr) -> ufl.core.expr.Expr:
         r"""Effective saturation $S_e(h) = (\theta(h) - \theta_r)/(\theta_s - \theta_r)$.
@@ -390,20 +398,6 @@ class HaverkampCurve(SoilCurve):
         K = self.Ks * (self.A / (self.A + abs_h**self.gamma))
         return fd.conditional(h <= 0, K, self.Ks)
 
-    def specific_moisture_capacity(self, h):
-        r"""Haverkamp specific moisture capacity.
-
-        $C(h) = -\mathrm{sign}(h)\,\alpha\beta(\theta_s - \theta_r)\,|h|^{\beta-1}
-        / (\alpha + |h|^{\beta})^2$ for $h \le 0$, and 0 for $h > 0$.
-        """
-        # d theta/dh of the regularised retention curve. With m(h) the
-        # regularised magnitude, dm/dh = h/m, so the factor sign(h)*|h|^(beta-1)
-        # of the exact form becomes (h/m)*m^(beta-1), which is bounded at h = 0.
-        abs_h = self._abs_h_theta(h)
-        C = (-(h / abs_h) * self.alpha * self.beta * (self.theta_s - self.theta_r) *
-             abs_h**(self.beta - 1) / (self.alpha + abs_h**self.beta)**2)
-        return fd.conditional(h <= 0, C, 0)
-
 
 class VanGenuchtenCurve(SoilCurve):
     r"""van Genuchten (1980) retention curve with the Mualem (1976) conductivity.
@@ -413,11 +407,8 @@ class VanGenuchtenCurve(SoilCurve):
     $$\theta(h) = \theta_r + \frac{\theta_s - \theta_r}{(1 + u^n)^m},
     \qquad K(h) = K_s\,\frac{\bigl(1 - u^{n-1}(1 + u^n)^{-m}\bigr)^2}{(1 + u^n)^{m/2}}.$$
 
-    The conductivity has an unbounded derivative at $h = 0$ for $n < 2$. See
-    `SoilCurve` for what the regularisation does to its value there.
-
     Attributes:
-        alpha: Inverse of the air-entry head $\alpha$ $[L^{-1}]$.
+        alpha: Scaling parameter of the pressure head $\alpha$ $[L^{-1}]$.
         n: Pore-size distribution exponent $n$ [dimensionless].
         theta_r, theta_s, Ks, Ss, reg_eps: See `SoilCurve`.
     """
@@ -442,7 +433,7 @@ class VanGenuchtenCurve(SoilCurve):
             theta_r: Residual water content $[L^3/L^3]$.
             theta_s: Saturated water content $[L^3/L^3]$.
             Ks: Saturated hydraulic conductivity $[L/T]$.
-            alpha: Inverse of the air-entry head $[L^{-1}]$, > 0.
+            alpha: Scaling parameter of the pressure head $[L^{-1}]$, > 0.
             n: Pore-size distribution exponent [dimensionless], > 1.
             Ss: Specific storage coefficient $[L^{-1}]$. Defaults to 0.
             reg_eps: Regularisation at the water table, see `SoilCurve`.
@@ -463,15 +454,32 @@ class VanGenuchtenCurve(SoilCurve):
         """
         return self._reg_abs(self.alpha * h)
 
+    @property
+    def _m(self):
+        """Mualem exponent $m = 1 - 1/n$."""
+        return 1 - 1 / self.n
+
+    def _saturation(self, u):
+        r"""Effective saturation $(1 + u^n)^{-m}$ of the unsaturated branch, $u = |\alpha h|$."""
+        return (1 + u**self.n)**(-self._m)
+
+    def _relative_permeability(self, u):
+        r"""Mualem relative permeability of the unsaturated branch, $u = |\alpha h|$."""
+        m = self._m
+        # Mualem's integral, evaluated in closed form for m = 1 - 1/n: the
+        # numerator is (1 - (1 - S_e^(1/m))^m)^2 and the denominator S_e^(-1/2),
+        # both written in terms of u.
+        numerator = (1 - u**(self.n - 1) * (1 + u**self.n)**(-m))**2
+        denominator = (1 + u**self.n)**(m / 2)
+        return numerator / denominator
+
     def moisture_content(self, h):
         r"""van Genuchten moisture content.
 
         $\theta(h) = \theta_r + (\theta_s - \theta_r)/(1 + |\alpha h|^n)^m$ for
         $h \le 0$, and $\theta_s$ for $h > 0$.
         """
-        m = 1 - 1 / self.n
-        ah = self._abs_alpha_h(h)
-        theta = self.theta_r + (self.theta_s - self.theta_r) / ((1 + ah**self.n)**m)
+        theta = self.theta_r + (self.theta_s - self.theta_r) * self._saturation(self._abs_alpha_h(h))
         return fd.conditional(h <= 0, theta, self.theta_s)
 
     def hydraulic_conductivity(self, h):
@@ -480,31 +488,95 @@ class VanGenuchtenCurve(SoilCurve):
         $K(h) = K_s\,(1 - |\alpha h|^{n-1}(1 + |\alpha h|^n)^{-m})^2
         / (1 + |\alpha h|^n)^{m/2}$ for $h \le 0$, and $K_s$ for $h > 0$.
         """
-        m = 1 - 1 / self.n
-        ah = self._abs_alpha_h(h)
-        # Mualem's integral, evaluated in closed form for m = 1 - 1/n: the
-        # numerator is (1 - (1 - S_e^(1/m))^m)^2 and the denominator S_e^(-1/2),
-        # both written in terms of u = |alpha h|.
-        numerator = (1 - ah**(self.n - 1) * (1 + ah**self.n)**(-m))**2
-        denominator = (1 + ah**self.n)**(m / 2)
-        K = self.Ks * numerator / denominator
+        K = self.Ks * self._relative_permeability(self._abs_alpha_h(h))
         return fd.conditional(h <= 0, K, self.Ks)
 
-    def specific_moisture_capacity(self, h):
-        r"""van Genuchten specific moisture capacity.
 
-        $C(h) = -(\theta_s - \theta_r)\,n m\,\alpha^n h\,|h|^{n-2}
-        (1 + |\alpha h|^n)^{-m-1}$ for $h \le 0$, and 0 for $h > 0$.
+class ModifiedVanGenuchtenCurve(VanGenuchtenCurve):
+    r"""van Genuchten-Mualem model with an air-entry head.
+
+    Vogel et al. (2000) cut the van Genuchten retention curve at an air-entry
+    head $h_e < 0$ and rescale it so that the soil is saturated for
+    $h \ge h_e$. The formulation here is that of Ippisch et al. (2006). With
+    $u = |\alpha h|$, $m = 1 - 1/n$ and the saturation of the unmodified curve
+    at the air-entry head, $S_c = (1 + |\alpha h_e|^n)^{-m}$:
+
+    $$S_e(h) = \frac{(1 + u^n)^{-m}}{S_c}, \qquad
+    \theta(h) = \theta_r + (\theta_s - \theta_r)\,S_e(h),$$
+
+    $$K(h) = K_s\,S_e^{1/2}\left[\frac{1 - \bigl(1 - (S_e S_c)^{1/m}\bigr)^m}
+    {1 - \bigl(1 - S_c^{1/m}\bigr)^m}\right]^2$$
+
+    for $h < h_e$, and $\theta_s$ and $K_s$ for $h \ge h_e$. $K$ equals the
+    van Genuchten-Mualem $K$ divided by its value at $h_e$. $\theta$ and $K$
+    are continuous at $h_e$, and $C$ jumps there from a finite value to 0. On
+    the unsaturated branch $u \ge |\alpha h_e| > 0$, so every derivative is
+    bounded and the model needs no regularisation: `reg_eps` has no effect. The
+    unsaturated expressions are singular at $h = 0$, but the conditional
+    selects the saturated branch and its zero derivative there. As
+    $h_e \to 0^-$ the model approaches `VanGenuchtenCurve` away from $h = 0$.
+
+    Attributes:
+        h_e: Air-entry head $h_e$ $[L]$, < 0.
+        alpha, n: See `VanGenuchtenCurve`.
+        theta_r, theta_s, Ks, Ss, reg_eps: See `SoilCurve`.
+    """
+
+    def __init__(
+        self,
+        *,
+        theta_r,
+        theta_s,
+        Ks,
+        alpha,
+        n,
+        h_e,
+        Ss=0.0,
+        reg_eps: float = SoilCurve.DEFAULT_REG_EPS,
+    ):
+        r"""Build a modified van Genuchten curve.
+
+        Args:
+            theta_r: Residual water content $[L^3/L^3]$.
+            theta_s: Saturated water content $[L^3/L^3]$.
+            Ks: Saturated hydraulic conductivity $[L/T]$.
+            alpha: Scaling parameter of the pressure head $[L^{-1}]$, > 0.
+            n: Pore-size distribution exponent [dimensionless], > 1.
+            h_e: Air-entry head $[L]$, < 0.
+            Ss: Specific storage coefficient $[L^{-1}]$. Defaults to 0.
+            reg_eps: Accepted for a uniform interface. Not used.
+
+        Raises:
+            ValueError: If a parameter with a known value is out of range.
         """
-        m = 1 - 1 / self.n
-        ah = self._abs_alpha_h(h)
-        # The singular factor of the exact form is |h|^(n-2). Writing it with
-        # the regularised u = |alpha h| as u^(n-2)/alpha^(n-2) gives
-        # alpha^n h |h|^(n-2) = (alpha h) alpha u^(n-2), which is bounded at
-        # h = 0. The leading (alpha h) carries the sign.
-        C = (-(self.theta_s - self.theta_r) * self.n * m * (self.alpha * h) *
-             self.alpha * ah**(self.n - 2) * ((ah**self.n + 1)**(-m - 1)))
-        return fd.conditional(h <= 0, C, 0)
+        super().__init__(theta_r=theta_r, theta_s=theta_s, Ks=Ks, alpha=alpha, n=n, Ss=Ss, reg_eps=reg_eps)
+        self.h_e = self._parameter("h_e", h_e, lambda v: v < 0.0, "< 0")
+
+    def _abs_alpha_h(self, h):
+        r"""Exact $|\alpha h|$, without regularisation."""
+        return abs(self.alpha * h)
+
+    def moisture_content(self, h):
+        r"""Modified van Genuchten moisture content.
+
+        $\theta(h) = \theta_r + (\theta_s - \theta_r)\,(1 + |\alpha h|^n)^{-m}/S_c$
+        for $h < h_e$, and $\theta_s$ for $h \ge h_e$.
+        """
+        S_c = self._saturation(self._abs_alpha_h(self.h_e))
+        theta = self.theta_r + (self.theta_s - self.theta_r) * self._saturation(self._abs_alpha_h(h)) / S_c
+        return fd.conditional(h < self.h_e, theta, self.theta_s)
+
+    def hydraulic_conductivity(self, h):
+        r"""Modified van Genuchten-Mualem hydraulic conductivity.
+
+        $K(h) = K_s\,k_r(|\alpha h|)/k_r(|\alpha h_e|)$ for $h < h_e$, and $K_s$
+        for $h \ge h_e$, where $k_r$ is the van Genuchten-Mualem relative
+        permeability. This is the $K$ of the class docstring, written in terms
+        of $u = |\alpha h|$.
+        """
+        k_r = self._relative_permeability
+        K = self.Ks * k_r(self._abs_alpha_h(h)) / k_r(self._abs_alpha_h(self.h_e))
+        return fd.conditional(h < self.h_e, K, self.Ks)
 
 
 class ExponentialCurve(SoilCurve):
@@ -568,12 +640,3 @@ class ExponentialCurve(SoilCurve):
         """
         K = self.Ks * fd.exp(self.alpha * h)
         return fd.conditional(h <= 0, K, self.Ks)
-
-    def specific_moisture_capacity(self, h):
-        r"""Exponential specific moisture capacity.
-
-        $C(h) = \alpha(\theta_s - \theta_r)\,e^{\alpha h}$ for $h \le 0$, and 0
-        for $h > 0$.
-        """
-        C = self.alpha * (self.theta_s - self.theta_r) * fd.exp(self.alpha * h)
-        return fd.conditional(h <= 0, C, 0)
