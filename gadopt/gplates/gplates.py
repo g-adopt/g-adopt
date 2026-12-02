@@ -26,12 +26,12 @@ __all__ = [
 
 class GPlatesFunctionalityMixin:
     def update_plate_reconstruction(self, ndtime):
-        """A placeholder method to update the Function with data from GPlates.
-        Updates the function based on plate tectonics data for a given model time.
+        """Update the surface plate velocities for a given model time.
 
-        This method fetches the plate velocities from the GPlates connector based on
-        the provided model time and applies them to the function's data at the top
-        boundary nodes.
+        Fetches the plate velocities from the GPlates connector and applies them
+        to the function's data at the top boundary nodes. Does nothing when the
+        requested age is within ``delta_t`` of the age this function was last
+        updated at, so no new block goes on the tape.
 
         Args:
             ndtime (float): The model time for which to update the plate
