@@ -6,6 +6,7 @@ the connector never asks for data. The regression against a real
 reconstruction is in tests/gplates_connectors.
 """
 
+import gc
 from unittest.mock import Mock
 
 import firedrake as fd
@@ -23,6 +24,7 @@ from gadopt.gplates import (
     InterpolationConfig,
     LinearGeotherm,
     LithosphereConnectorFactory,
+    MembershipCorrectedBaseDepth,
     MeshConfig,
     OutputStrategy,
     PointCloudSource,
@@ -30,10 +32,11 @@ from gadopt.gplates import (
     ScalarFieldConnector,
     Source,
     SourceLateralWeight,
+    UniformLateralWeight,
     pyGplatesConnector,
 )
 # Not part of the public gadopt.gplates API, so imported from its module.
-from gadopt.gplates.outputs import MEMBERSHIP_FLOOR
+from gadopt.gplates.outputs import FALLBACK_THICKNESS_KM, MEMBERSHIP_FLOOR
 from gtrack import PointCloud
 from gtrack.age_sources import AgeCloudSource
 
@@ -123,11 +126,11 @@ def cap_source():
         ({"thickness", "membership"}, LinearGeotherm(), None),
         ({"masked_thickness", "membership"}, BoundedLayerIndicator(), None),
         ({"masked_thickness", "membership"}, BoundedLinearGeotherm(), None),
-        ({"thickness", "membership"}, HalfSpaceCoolingGeotherm(), "age"),
+        ({"thickness", "membership"}, HalfSpaceCoolingGeotherm(), r"requires \['age'\]"),
         # A bounded source carries masked_thickness, which an unbounded output
         # must not read as a physical thickness.
-        ({"masked_thickness", "membership"}, GlobalLayerIndicator(), "thickness"),
-        ({"masked_thickness", "membership"}, LinearGeotherm(), "thickness"),
+        ({"masked_thickness", "membership"}, GlobalLayerIndicator(), r"requires \['thickness'\]"),
+        ({"masked_thickness", "membership"}, LinearGeotherm(), r"requires \['thickness'\]"),
     ],
 )
 def test_requires_provides_contract(provides, output, missing):
@@ -196,6 +199,16 @@ def test_result_cache():
     conn.get_indicator(target, 10.0 + DELTA_T)
     assert output.compute.call_count == 3
 
+    # The cache holds the target array through a weak reference. Once that
+    # array is released, the next request misses without raising.
+    released = target_coords()
+    conn.get_indicator(released, 20.0)
+    del released
+    gc.collect()
+    assert conn._cached_coords_ref() is None
+    conn.get_indicator(target_coords(), 20.0)
+    assert output.compute.call_count == 5
+
 
 def test_geometry_cache(monkeypatch):
     # One source at one age computes its cloud once and builds one cKDTree for
@@ -221,14 +234,20 @@ def test_geometry_cache(monkeypatch):
         target, 50.0
     )
     assert tree.call_count == 1
-    # Different settings or different target values build their own geometry.
+    # A different neighbour count, a different kernel alone, or different
+    # target values each build their own geometry.
     connector(neighbor_count=5).get_indicator(target, 50.0)
+    connector(neighbor_count=4, kernel="idw").get_indicator(target, 50.0)
     first.get_indicator(target_coords(sign=-1.0), 50.0)
-    assert tree.call_count == 3
+    assert tree.call_count == 4
+    # Those entries do not evict the first one: a new connector with the first
+    # settings at the same age finds its geometry.
+    connector(neighbor_count=4).get_indicator(target, 50.0)
+    assert tree.call_count == 4
     assert src.producer.at_age.call_count == 1
 
     first.get_indicator(target, 50.0 - DELTA_T)
-    assert tree.call_count == 4
+    assert tree.call_count == 5
     assert src.producer.at_age.call_count == 2
 
 
@@ -344,35 +363,33 @@ class TestMembershipDoesNotContaminateDepth:
 # ---------------------------------------------------------------------------
 
 @pytest.mark.parametrize(
-    "slot, create, factory_kwargs, make",
+    "slot, create, class_keyword, cls",
     [
-        ("source", "create_source", {"source_class": PointCloudSource},
-         lambda: random_source()),
-        ("output", "create_indicator_output", {"output_class": GlobalLayerIndicator},
-         GlobalLayerIndicator),
-        ("geotherm_output", "create_geotherm_output", {"geotherm_output_class": HalfSpaceCoolingGeotherm},
-         HalfSpaceCoolingGeotherm),
+        ("source", "create_source", "source_class", PointCloudSource),
+        ("output", "create_indicator_output", "output_class", GlobalLayerIndicator),
+        ("geotherm_output", "create_geotherm_output", "geotherm_output_class", HalfSpaceCoolingGeotherm),
     ],
 )
-def test_factory_slot(slot, create, factory_kwargs, make):
+def test_factory_slot(slot, create, class_keyword, cls):
     # A slot is filled once, either by its create method or by assignment.
     with pytest.raises(TypeError, match="class is not configured"):
         getattr(ConnectorFactory(), create)()
 
-    if slot == "source":
-        args = (Mock(spec=AgeCloudSource, provides=frozenset({"thickness"})), Mock(spec=pyGplatesConnector))
-    else:
-        args = ()
-    created = ConnectorFactory(**factory_kwargs)
-    getattr(created, create)(*args)
-    assert isinstance(getattr(created, slot), make().__class__)
+    def args():
+        if cls is PointCloudSource:
+            return (Mock(spec=AgeCloudSource, provides=frozenset({"thickness"})), Mock(spec=pyGplatesConnector))
+        return ()
+
+    created = ConnectorFactory(**{class_keyword: cls})
+    getattr(created, create)(*args())
+    assert type(getattr(created, slot)) is cls
 
     assigned = ConnectorFactory()
-    value = make()
+    value = cls(*args())
     setattr(assigned, slot, value)
     assert getattr(assigned, slot) is value
     with pytest.raises(RuntimeError, match="already has"):
-        setattr(assigned, slot, make())
+        setattr(assigned, slot, cls(*args()))
 
 
 def test_factory_connectors_share_the_source_and_settings():
@@ -416,21 +433,21 @@ def test_factory_forwards_output_arguments():
     assert factory.output.requires == frozenset({"thickness", "lateral_weight"})
 
 
-@pytest.mark.parametrize(
-    "factory_class, indicator_class, geotherm_class",
-    [
-        (LithosphereConnectorFactory, GlobalLayerIndicator, HalfSpaceCoolingGeotherm),
-        (PolygonConnectorFactory, BoundedLayerIndicator, BoundedLinearGeotherm),
-    ],
-    ids=["lithosphere", "polygon"],
-)
-def test_factory_outputs_take_the_class_defaults(factory_class, indicator_class, geotherm_class):
-    factory = factory_class()
-    factory.create_indicator_output()
-    factory.create_geotherm_output()
+def test_factory_outputs_have_the_class_defaults():
+    # The presets add no defaults of their own, so the outputs they build carry
+    # the defaults of the output classes.
+    lithosphere = LithosphereConnectorFactory()
+    lithosphere.create_indicator_output()
+    lithosphere.create_geotherm_output()
+    assert lithosphere.output.radial_transition.base_transition_width_km == 10.0
+    assert lithosphere.output.base_depth.fallback_thickness_km == FALLBACK_THICKNESS_KM
+    assert isinstance(lithosphere.output.lateral_weight, UniformLateralWeight)
+    geotherm = lithosphere.geotherm_output
+    assert geotherm.thermal_diffusivity_m2_per_s == 1e-6
+    assert geotherm.fallback_thickness_km == FALLBACK_THICKNESS_KM
+    assert geotherm.fallback_age_myr == 500.0
 
-    def settings(obj):
-        return {k: getattr(v, "__dict__", v) for k, v in vars(obj).items()}
-
-    assert settings(factory.output) == settings(indicator_class())
-    assert settings(factory.geotherm_output) == settings(geotherm_class())
+    polygon = PolygonConnectorFactory()
+    polygon.create_indicator_output()
+    assert polygon.output.radial_transition.base_transition_width_km == 10.0
+    assert isinstance(polygon.output.base_depth, MembershipCorrectedBaseDepth)
