@@ -8,12 +8,14 @@
 # <run directory>/memory.txt: the elapsed seconds, the peak and the current resident
 # memory of the largest process of the run (VmHWM and VmRSS, kB) and PBS's
 # resources_used.mem. After the second read, check_path.py memory projects the straight
-# line through the two reads to 24 h into memory-projection.txt; "MEMORY FLAG" in the
-# log means that the line passes 10 GB, and the person who watches the runs reports it.
-# Neither read opens the record.
+# line through the two reads to 24 h into memory-projection.txt. Its "flag": true means
+# that the line passes 10 GB or that a read found no process; the person who watches
+# the runs reads that file at 4 h (PBS writes pbs.log only at the end of the job) and
+# reports a flag. Neither read opens the record.
 #
 # PETSC_OPTIONS=-options_left makes petsctools report every TAO option that the solver
-# never read; check_path.py records reads the report from pbs.log.
+# never read; check_path.py records reads the report from pbs.log. OPTIONS_LEFT=0 (from
+# submit_path.sh) leaves it out, if the gate job shows too many warnings.
 #
 # Usage (through submit_path.sh runs):
 #   qsub -v CODE=<code copy>,OUT=<run directory> -N <name> -o <run directory>/pbs.log inverse_path.pbs
@@ -32,7 +34,7 @@
 # status for a warning).
 set -uo pipefail
 source "$CODE/demos/optimisation/box/prior_campaign/gadi/job_env.sh"
-export PETSC_OPTIONS="-options_left"
+[ "${OPTIONS_LEFT:-1}" = 1 ] && export PETSC_OPTIONS="-options_left"
 record_provenance "$OUT"
 cd "$OUT"
 mapfile -t ARGS < args

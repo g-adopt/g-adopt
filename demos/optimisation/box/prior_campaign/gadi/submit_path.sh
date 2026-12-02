@@ -11,11 +11,15 @@
 # gate job, writes GATES.md, and only then submits the runs.
 #
 # Phase "gates": gates_path.pbs, one job of 12 GB and 6 h (about 36 SU at most). The
-#   parent code copy (default code-b3b0af70 in the base directory) is for P0.
+#   parent code copy (default code-b3b0af70 in the base directory) is for P0. The phase
+#   writes gates/SUBMITTED and refuses to run while that file exists.
 # Phase "runs": the 16 arms of path_flags.sh (or the arms named), 12 GB and 24 h each,
-#   in the order of PATH_ARMS. The phase refuses to start when gates/gates.status holds
-#   a failed part, and refuses an arm whose run directory holds a record or an argument
-#   file (submitted before). Q-L22-S takes its sigma from gates/sigma.json.
+#   in the order of PATH_ARMS. The phase refuses to start when gates/gates.status has no
+#   "complete" line (the gate job did not finish) or holds a failed part, or when the
+#   gate job ran another code copy; it refuses an arm whose run directory holds a record
+#   or an argument file (submitted before). Q-L22-S takes its sigma from
+#   gates/sigma.json. OPTIONS_LEFT=0 in the environment of this script runs the jobs
+#   without PETSC_OPTIONS=-options_left.
 #
 # The rule (path_rule.py, committed with its tests before any run; nobody reads a run
 # record, except for the node check of check_path.py node, before every run has state
@@ -53,25 +57,32 @@ submit_arm() {
     args=$(arm_args "$arm") || return 1
     mkdir -p "$out"
     printf '%s\n' "$args" > "$out/args"
-    qsub -v CODE="$CODE",OUT="$out" -N "ps-$arm" -o "$out/pbs.log" "$GADI_DIR/inverse_path.pbs"
+    qsub -v CODE="$CODE",OUT="$out",OPTIONS_LEFT="${OPTIONS_LEFT:-1}" -N "ps-$arm" \
+        -o "$out/pbs.log" "$GADI_DIR/inverse_path.pbs"
 }
 
 case $PHASE in
 gates)
     PARENT=${1:-$PATH_BASE/code-b3b0af70}
     [ -d "$PARENT/demos/optimisation/box" ] || { echo "no parent copy $PARENT" >&2; exit 2; }
-    if [ -e "$PATH_BASE/gates/gates.status" ]; then
+    # A queued gate job has no gates.status yet, so the marker of the submission is
+    # the test.
+    if [ -e "$PATH_BASE/gates/SUBMITTED" ] || [ -e "$PATH_BASE/gates/gates.status" ]; then
         echo "$PATH_BASE/gates holds a gate job already; move it away first" >&2
         exit 1
     fi
     mkdir -p "$PATH_BASE/gates"
     g=$(qsub -v CODE="$CODE",PARENT="$PARENT",OUT="$PATH_BASE/gates" \
         -o "$PATH_BASE/gates/pbs.log" "$GADI_DIR/gates_path.pbs")
+    echo "$g $CODE $(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$PATH_BASE/gates/SUBMITTED"
     echo "gates: $g (in $PATH_BASE/gates)"
     ;;
 runs)
     STATUS=$PATH_BASE/gates/gates.status
     [ -s "$STATUS" ] || { echo "no $STATUS: run the gates first" >&2; exit 1; }
+    grep -q '^complete ' "$STATUS" || { echo "the gate job did not finish ($STATUS)" >&2; exit 1; }
+    cmp -s "$CODE/CODE_STATE" "$PATH_BASE/gates/CODE_STATE" \
+        || { echo "the gate job ran another code copy than $CODE" >&2; exit 1; }
     if awk '$2 != 0 {bad = 1} END {exit !bad}' "$STATUS"; then
         echo "a gate part failed:" >&2
         awk '$2 != 0' "$STATUS" >&2

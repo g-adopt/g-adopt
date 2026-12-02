@@ -104,8 +104,9 @@ and the files below. The rule is `../path_rule.py`, and the checks are
 7. Node check of each run, one time, when its record has a second forward time:
    `check_path.py node <run directory>` (exit status 1 for a slow node: delete the job,
    move the directory away and submit the arm again). Read nothing else of a record.
-8. At 4 h, read `memory-projection.txt` of each run. "MEMORY FLAG" in `pbs.log` means a
-   projection above 10 GB: report it.
+8. At 4 h, read `memory-projection.txt` of each run (PBS writes `pbs.log` only at the end
+   of the job). `"flag": true` means a projection above 10 GB or a read that found no
+   process: report it.
 9. When every run has state `F`: `GADI_BASE=/scratch/nm03/sg8812/hessian/path-study
    LOCAL_TARGET=~/runs/path-study fetch.sh gates <every arm>` on reunion, then
    `check_path.py records ~/runs/path-study --sigma-json ~/runs/path-study/gates/sigma.json

@@ -8,10 +8,11 @@
 #   P0       the gate-1 TAO command and ROL L2 (3 iterations) with the parent code copy
 #            and with this one; compare_records.py must find them bitwise equal;
 #   P2, P3   check_path.py rol-gradient and metric on the tiny state;
-#   P4, P5   every arm of path_flags.sh on the tiny state, window 5, 40 iterations, so
-#            that the LMVM history of 10 wraps and the runs pass iteration 7, where the
-#            shifted LMVM matrix stopped the run of 2026-09-12 (review findings 1, 2,
-#            16); then check_path.py records --tiny on the 16 records;
+#   P4, P5   every arm of path_flags.sh on the tiny state, window 5, 40 iterations and
+#            no gradient test (--gradient-rtol 0), so that the LMVM history of 10 wraps
+#            and the runs pass iteration 7, where the shifted LMVM matrix stopped the run
+#            of 2026-09-12 (review findings 1, 2, 16); then check_path.py records --tiny
+#            on the 16 records, which fails a Q arm with fewer than 12 rows;
 #   P7       check_gauss_newton.py and check_box_hessian.py on the tiny state;
 #   P8       the N-L22 command without tao_bnk_imax=0, 2 iterations, bitwise against
 #            the Gadi record gauss-newton/smoke/a-pinned-c.json of the same command;
@@ -21,8 +22,9 @@
 #            /usr/bin/time -v; the peak memory of each goes to memory.txt.
 # PETSC_OPTIONS=-options_left makes petsctools report every TAO option that the solver
 # never read; check_path.py records reads the report. Every part runs even when an
-# earlier one fails; gates.status lists the exit status of each part, and the job exits
-# with status 1 when a part failed.
+# earlier one fails; gates.status lists the exit status of each part and ends with the
+# line "complete <0 or 1>", which submit_path.sh runs requires; the job exits with
+# status 1 when a part failed.
 #
 # Usage (through submit_path.sh gates):
 #   qsub -v CODE=<code copy>,PARENT=<parent code copy>,OUT=<gates directory> gates_path.pbs
@@ -111,7 +113,8 @@ for arm in "${PATH_ARMS[@]}"; do
         echo "### part tiny-$arm: no flags (is SIGMA_RULE set?)"
         continue
     fi
-    run_arm "tiny/$arm" "tiny-$arm" --checkpoint "$TINY" "${ARGS[@]}" --window 5 --max-it 40
+    run_arm "tiny/$arm" "tiny-$arm" --checkpoint "$TINY" "${ARGS[@]}" --window 5 --max-it 40 \
+        --gradient-rtol 0
 done
 SIGMA_ARG=()
 [ -s sigma.json ] && SIGMA_ARG=(--sigma-json "$OUT/sigma.json")
@@ -146,5 +149,6 @@ for arm in R-L2 Q-L22 N-L22 G-L22; do
     peak "p10-$arm"
 done
 echo "### peak memory"; cat memory.txt
+echo "complete $failed" >> gates.status
 echo "### status of each part"; cat gates.status
 exit $failed

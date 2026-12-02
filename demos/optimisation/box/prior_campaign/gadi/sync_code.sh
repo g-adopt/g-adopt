@@ -10,8 +10,8 @@
 # none of them. A CODE_STATE file records the commit. An existing directory is never
 # overwritten: a code copy that a job may be reading must not change.
 #
-# The proof: the md5 of every tracked file under gadopt/ and demos/optimisation/box/
-# at <commit>, from the git objects on reunion and from the files on Gadi. The script
+# The proof: the md5 of every tracked file under gadopt/ and demos/optimisation/box/,
+# and of demos/optimisation/cylindrical/unregularised_rule.py, at <commit>, from the git objects on reunion and from the files on Gadi. The script
 # exits 1 if any file differs. Every remote command starts with `source /etc/profile`,
 # without which Gadi does not find its commands.
 set -euo pipefail
@@ -19,7 +19,8 @@ COMMIT=$(git rev-parse --verify "$1^{commit}")
 SHORT=$(git rev-parse --short=8 "$COMMIT")
 DEST=${2:-/scratch/nm03/sg8812/hessian/gauss-newton/code-$SHORT}
 SUBJECT=$(git log -1 --format=%s "$COMMIT")
-CHECKED="gadopt demos/optimisation/box"
+# path_rule.py imports unregularised_rule.py of the cylinder directory.
+CHECKED="gadopt demos/optimisation/box demos/optimisation/cylindrical/unregularised_rule.py"
 
 remote() {
     # Run a bash script from standard input on Gadi.
