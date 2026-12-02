@@ -60,6 +60,9 @@ MEMORY_HOURS = 24.0
 ROL_HEADER = "Lin-More Trust-Region Method (Type B, Bound Constraints)"
 # The relative tolerance of BNK's Krylov solve, ``tao_parameters`` default.
 KSP_RTOL = 0.01
+# The free floor of the 64-cell state (NOTES/team/unregularised/IMPLEMENTATION.md, U8),
+# which the gate must reproduce.
+FREE_FLOOR = 9.870896601755222e-10
 
 
 def load(path):
@@ -543,7 +546,8 @@ def floor_values(state, window=rule.WINDOW):
 
     Returns:
         dict with ``floor_free``, ``floor_pinned``, ``norm_ic``, ``E_floor_free``,
-        ``E_floor_pinned``, ``J_floor`` and ``pass_`` (pinned at or above free).
+        ``E_floor_pinned``, ``J_floor`` and ``pass_`` (the free floor equals
+        ``FREE_FLOOR`` to 1e-10 relative, and the pinned floor is at or above it).
     """
     _firedrake_path()
     from firedrake import DirichletBC, Function
@@ -568,7 +572,8 @@ def floor_values(state, window=rule.WINDOW):
            "E_floor_free": math.sqrt(floor_free / problem.norm_ic),
            "E_floor_pinned": math.sqrt(floor_pinned / problem.norm_ic),
            "J_floor": j_floor}
-    out["pass_"] = floor_pinned >= floor_free
+    out["free_floor_difference"] = abs(floor_free - FREE_FLOOR) / FREE_FLOOR
+    out["pass_"] = floor_pinned >= floor_free and out["free_floor_difference"] < 1e-10
     return out
 
 
