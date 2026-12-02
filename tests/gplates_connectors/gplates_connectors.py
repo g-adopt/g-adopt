@@ -200,9 +200,9 @@ def run(source):
 
 
 def write(rows, path):
-    """Write the rows as text, one field and age per line."""
+    """Write the rows as whitespace-separated columns under a header line."""
     with open(path, "w") as f:
-        f.write("# field age volume surface min max\n")
+        f.write("field age volume surface min max\n")
         for name, age, *values in rows:
             f.write(f"{name} {age} " + " ".join(f"{v:.12e}" for v in values) + "\n")
 

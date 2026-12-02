@@ -3,16 +3,15 @@
 `gplates_connectors.py` runs under `doit run_case` and writes the reduced
 indicator and geotherm fields of each step to a `.dat` file. This file compares
 those numbers with the serial reference of the same producer in
-`expected-<producer>.txt`. It also compares the two-rank step with the serial
-step of the same run, which must agree to round-off.
+`expected.pkl`. It also compares the two-rank step with the serial step of the
+same run, which must agree to round-off.
 
-To rebuild a reference, run the serial step and copy its `.dat` file over the
-reference.
+To rebuild the reference, run the serial steps and then `generate_expected.py`.
 """
 
 from pathlib import Path
 
-import numpy as np
+import pandas as pd
 import pytest
 
 from .meta import RUNS
@@ -33,31 +32,26 @@ EXTREMA_ATOL = 1e-5
 PARTITION_RTOL = 1e-10
 
 
-def load(name):
-    """Read a results file into a dict from (field, age) to the four numbers."""
-    rows = {}
-    for line in (CASE_DIR / name).read_text().splitlines():
-        if line.startswith("#"):
-            continue
-        field, age, *values = line.split()
-        rows[field, int(age)] = np.array(values, dtype=float)
-    return rows
+INTEGRALS = ["volume", "surface"]
+EXTREMA = ["min", "max"]
+
+
+def read_results(name):
+    """Read a step output into a DataFrame indexed by field and age."""
+    return pd.read_csv(CASE_DIR / name, sep=r"\s+", index_col=["field", "age"])
 
 
 @pytest.mark.parametrize("step, producer", [(s, p) for s, (p, _) in RUNS.items()])
 def test_matches_serial_reference(step, producer):
-    observed = load(f"{step}.dat")
-    expected = load(f"expected-{producer}.txt")
-    assert observed.keys() == expected.keys()
-    for key, values in expected.items():
-        np.testing.assert_allclose(
-            observed[key][:2], values[:2], rtol=INTEGRAL_RTOL, atol=INTEGRAL_ATOL,
-            err_msg=f"{step}: {key} (volume, surface)",
-        )
-        np.testing.assert_allclose(
-            observed[key][2:], values[2:], rtol=0.0, atol=EXTREMA_ATOL,
-            err_msg=f"{step}: {key} (min, max)",
-        )
+    observed = read_results(f"{step}.dat")
+    expected = pd.read_pickle(CASE_DIR / "expected.pkl").loc[producer]
+    pd.testing.assert_index_equal(observed.index, expected.index)
+    pd.testing.assert_frame_equal(
+        observed[INTEGRALS], expected[INTEGRALS], rtol=INTEGRAL_RTOL, atol=INTEGRAL_ATOL
+    )
+    pd.testing.assert_frame_equal(
+        observed[EXTREMA], expected[EXTREMA], rtol=0.0, atol=EXTREMA_ATOL
+    )
 
 
 SERIAL_STEPS = {producer: step for step, (producer, cores) in RUNS.items() if cores == 1}
@@ -68,11 +62,9 @@ SERIAL_STEPS = {producer: step for step, (producer, cores) in RUNS.items() if co
     [(s, SERIAL_STEPS[p]) for s, (p, cores) in RUNS.items() if cores > 1],
 )
 def test_partition_matches_serial_run(step, serial_step):
-    observed = load(f"{step}.dat")
-    expected = load(f"{serial_step}.dat")
-    assert observed.keys() == expected.keys()
-    for key, values in expected.items():
-        np.testing.assert_allclose(
-            observed[key], values, rtol=PARTITION_RTOL, atol=INTEGRAL_ATOL,
-            err_msg=f"{step}: {key} (volume, surface, min, max)",
-        )
+    pd.testing.assert_frame_equal(
+        read_results(f"{step}.dat"),
+        read_results(f"{serial_step}.dat"),
+        rtol=PARTITION_RTOL,
+        atol=INTEGRAL_ATOL,
+    )
