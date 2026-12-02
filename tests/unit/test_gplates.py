@@ -244,7 +244,7 @@ class TestConnectorFactory:
         factory.create_source(_producer(), _gplates_connector())
         with pytest.raises(
             RuntimeError,
-            match="A geotherm output must be created or assigned before you access the geotherm",
+            match="The geotherm output must be created or assigned before you access the geotherm",
         ):
             _ = factory.geotherm
 
@@ -288,6 +288,6 @@ class TestConnectorFactory:
         factory.create_source(_producer(), _gplates_connector())
         with pytest.raises(
             RuntimeError,
-            match="An output must be created or assigned before you access the indicator",
+            match="The indicator output must be created or assigned before you access the indicator",
         ):
             _ = factory.indicator

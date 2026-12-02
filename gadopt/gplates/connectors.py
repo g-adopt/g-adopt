@@ -177,9 +177,6 @@ class ScalarFieldConnector:
             return False
         if abs(age - self.reconstruction_age) >= self.delta_t:
             return False
-        # Treat an incomplete cache as a miss.
-        if self._cached_result is None or self._cached_coords_ref is None:
-            return False
         # A released coordinate array gives a dead weak reference and a miss.
         if self._cached_coords_ref() is not target_coords:
             return False
