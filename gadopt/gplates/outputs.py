@@ -118,9 +118,10 @@ def ocean_erf_normalized(
     surface and one at the base, whatever the plate age, so the caller can
     scale it by a temperature contrast.
 
-    A base depth of zero or less gives the limit of the profile as ``z_lab``
-    goes to zero: zero at the surface, that is at a depth of at most
-    ``SURFACE_DEPTH_TOLERANCE_M``, and one at any depth below it.
+    Depths of at most ``SURFACE_DEPTH_TOLERANCE_M`` count as the surface and
+    read zero for any base depth. A base depth of zero or less gives the limit
+    of the profile as ``z_lab`` goes to zero: one at any depth below the
+    surface.
 
     Args:
         depth_m: Depth below the surface, in metres.
@@ -138,11 +139,12 @@ def ocean_erf_normalized(
         np.asarray(z_lab_m, dtype=float),
         np.asarray(age_myr, dtype=float),
     )
+    depth_m = np.where(depth_m <= SURFACE_DEPTH_TOLERANCE_M, 0.0, depth_m)
 
     age_sec = np.maximum(age_myr, 0.0) * _SECONDS_PER_MYR
     a = 2.0 * np.sqrt(thermal_diffusivity_m2_per_s * np.maximum(age_sec, 1.0))
 
-    result = np.array(depth_m > SURFACE_DEPTH_TOLERANCE_M, dtype=float)
+    result = np.array(depth_m > 0, dtype=float)
     np.divide(erf(depth_m / a), erf(z_lab_m / a), out=result, where=z_lab_m > 0)
     return np.clip(result, 0.0, 1.0)
 
@@ -160,14 +162,15 @@ def continental_linear(depth_m: npt.ArrayLike, z_lab_m: npt.ArrayLike) -> np.nda
 
     Returns:
         The normalised temperature, clipped to the interval from zero to one.
-        A base depth of zero or less gives the limit as ``z_lab`` goes to
-        zero: zero at the surface, that is at a depth of at most
-        ``SURFACE_DEPTH_TOLERANCE_M``, and one at any depth below it.
+        Depths of at most ``SURFACE_DEPTH_TOLERANCE_M`` count as the surface
+        and read zero for any base depth. A base depth of zero or less gives
+        the limit as ``z_lab`` goes to zero: one at any depth below the surface.
     """
     depth_m, z_lab_m = np.broadcast_arrays(
         np.asarray(depth_m, dtype=float), np.asarray(z_lab_m, dtype=float)
     )
-    result = np.array(depth_m > SURFACE_DEPTH_TOLERANCE_M, dtype=float)
+    depth_m = np.where(depth_m <= SURFACE_DEPTH_TOLERANCE_M, 0.0, depth_m)
+    result = np.array(depth_m > 0, dtype=float)
     np.divide(depth_m, z_lab_m, out=result, where=z_lab_m > 0)
     return np.clip(result, 0.0, 1.0)
 
