@@ -189,6 +189,50 @@ def test_unused_options():
     assert tools == ["pyadjoint_8_tao_bnk_pmax", "firedrake_3_snes_monitor"]
 
 
+# The end of the log of the tiny gate run of Q-L22 (job 185737624), with
+# PETSC_OPTIONS=-options_left: every driver argument in both forms.
+OPTIONS_LEFT_LOG = """\
+WARNING! There are options you set that were not used!
+WARNING! could be spelling mistake, etc!
+There are 38 unused database options. They are:
+Option left: name:--alpha-d value: 0 source: command line
+Option left: name:--save-control (no value) source: command line
+Option left: name:--tao-opt value: tao_bqnk_mat_lmvm_scale_type=none source: command line
+Option left: name:-alpha-d value: 0 source: code
+Option left: name:-save-control (no value) source: code
+Option left: name:-tao-opt value: tao_bqnk_mat_lmvm_scale_type=none source: code
+"""
+UNUSED_TAO_LINE = ("Option left: name:-pyadjoint_8_tao_bqnk_mat_lmvm_hist_siz value: 10 "
+                   "source: code\n")
+
+
+def test_options_left_lists_driver_arguments_twice():
+    assert cp.unused_options(OPTIONS_LEFT_LOG) == ([], [])
+    petsc, _ = cp.unused_options(OPTIONS_LEFT_LOG + UNUSED_TAO_LINE)
+    assert petsc == ["-pyadjoint_8_tao_bqnk_mat_lmvm_hist_siz"]
+
+
+def test_an_unused_tao_option_still_fails_the_run():
+    log = GOOD_Q_LOG + OPTIONS_LEFT_LOG
+    assert cp.check_run("Q-L22", q_record(), BQNK_VIEW, log)["failures"] == []
+    failures = cp.check_run("Q-L22", q_record(), BQNK_VIEW, log + UNUSED_TAO_LINE)["failures"]
+    assert failures == ["PETSc options left unused: "
+                        "['-pyadjoint_8_tao_bqnk_mat_lmvm_hist_siz']"]
+
+
+def test_the_tiny_gate_logs_hold_only_driver_arguments():
+    """The 16 fetched logs of the tiny gate runs (job 185737624)."""
+    base = Path.home() / "runs/path-study/gates/tiny"
+    need(base)
+    logs = sorted(base.glob("*/run.log"))
+    assert len(logs) == 16
+    for log in logs:
+        text = log.read_text(errors="replace")
+        assert text.count("source: code") > 0
+        petsc, tools = cp.unused_options(text)
+        assert petsc == [] and not [n for n in tools if "tao_" in n], log
+
+
 def test_real_logs_have_only_driver_arguments_left():
     for name in ("T-N", "T-ROL"):
         _, _, log = real(name)

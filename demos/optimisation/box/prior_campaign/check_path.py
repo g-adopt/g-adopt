@@ -157,20 +157,29 @@ def _next_value(lines, k, key):
 def unused_options(log):
     """The unused PETSc options that a log reports.
 
+    PETSc lists every driver argument in its ``Option left`` report: once as given
+    (``--alpha-d ... source: command line``) and, with ``-options_left`` set, once more
+    with one dash (``-alpha-d ... source: code``). Both forms are skipped. A driver
+    argument has hyphens in its name and a PETSc option has underscores, so the two
+    sets cannot meet.
+
     Returns:
         ``(petsc, petsctools)``: the names of PETSc's ``Option left`` report that are
-        not driver arguments (the driver's ``--`` arguments always appear there), and
-        the names of the ``Unused PETSc option`` warnings of petsctools.
+        not driver arguments, and the names of the ``Unused PETSc option`` warnings of
+        petsctools.
     """
-    petsc, tools = [], []
+    entries, tools = [], []
     for line in log.splitlines():
         if line.startswith("Option left: name:"):
             name = line.split("name:", 1)[1].split()[0]
-            if not name.startswith("--"):
-                petsc.append(name)
+            entries.append((name, line.endswith("source: command line")))
         m = re.search(r"Unused PETSc option: (\S+)", line)
         if m:
             tools.append(m.group(1))
+    driver = {name.lstrip("-") for name, command_line in entries
+              if command_line and name.startswith("--")}
+    petsc = [name for name, command_line in entries
+             if not name.startswith("--") and name.lstrip("-") not in driver]
     return petsc, tools
 
 
