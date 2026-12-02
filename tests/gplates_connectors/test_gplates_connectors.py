@@ -30,9 +30,9 @@ INTEGRAL_RTOL = 1e-3
 INTEGRAL_ATOL = 1e-9
 
 # The minimum and maximum lie between 0 and 1 and are almost all exactly 0 or
-# 1. The exception is the polygon geotherm minimum, about 4e-8: it is one minus
-# the largest membership, and the Gaussian average never gives a membership of
-# exactly 1. A relative tolerance on a number that small has no meaning, so the
+# 1. The exception is the polygon geotherm minimum, 4.5e-10 at 100 Ma: it is one
+# minus the largest membership, and the Gaussian average does not always give a
+# membership of exactly 1. A relative tolerance on a number that small has no meaning, so the
 # extrema are compared with an absolute tolerance.
 EXTREMA_ATOL = 1e-5
 
