@@ -38,12 +38,13 @@ class GPlatesFunctionalityMixin:
                 velocities. This should be non-dimensionalised time.
         """
 
-        # Print ndtime translated to geological age
-        log(f"PyGPlates: Updating surface velocities for {self.gplates_connector.ndtime2age(ndtime):.2f} Ma.")
-        # Check if we need to update plate velocities at all
-        if self.gplates_connector.reconstruction_age is not None:
-            if abs(self.gplates_connector.ndtime2age(ndtime) - self.gplates_connector.reconstruction_age) < self.gplates_connector.delta_t:
-                return
+        age = self.gplates_connector.ndtime2age(ndtime)
+        log(f"PyGPlates: Updating surface velocities for {age:.2f} Ma.")
+        # The age is kept on the function, not read from the connector, because
+        # one connector can serve several functions and each must be filled.
+        if (self._reconstruction_age is not None
+                and abs(age - self._reconstruction_age) < self.gplates_connector.delta_t):
+            return
 
         # Assuming `self` is a Firedrake Function instance,
         self.dat.data_rw_with_halos[self.dbc.nodes, :] = (
@@ -55,6 +56,8 @@ class GPlatesFunctionalityMixin:
         # put this on tape, as we will manually create a block variable for this (see below)
         with stop_annotating():
             self.remove_radial_component()
+
+        self._reconstruction_age = age
 
         # Create block variable only if annotating
         if annotate_tape():
@@ -133,6 +136,7 @@ class GplatesVelocityFunction(GPlatesFunctionalityMixin, SolverConfigurationMixi
     def __init__(self, function_space, *args, gplates_connector=None, top_boundary_marker="top", quad_degree=None, solver_parameters=None, **kwargs):
         # Initialise as a Firedrake Function
         super().__init__(function_space, *args, **kwargs)
+        self._reconstruction_age = None
 
         # When gplates_connector is None (e.g. during adjoint perturbations via
         # _ad_mul/_ad_add, or when Firedrake internally creates subfunctions),
@@ -715,6 +719,7 @@ class GplatesScalarFunction(fd.Function):
         **kwargs
     ):
         super().__init__(function_space, *args, name=name, **kwargs)
+        self._reconstruction_age = None
 
         if indicator_connector is None:
             return
@@ -755,20 +760,23 @@ class GplatesScalarFunction(fd.Function):
     def update_plate_reconstruction(self, ndtime: float):
         """Recompute and assign the field for the given non-dimensional time.
 
-        Skipped silently when the requested age is within ``delta_t`` of the
-        last computed age (the connector's own cache would short-circuit
-        anyway; this just avoids paying for the collective MPI dance).
+        Does nothing when the requested age is within ``delta_t`` of the age
+        this function was last updated at. That skips the collective cache
+        check in the connector, and no new block goes on the tape.
         """
         connector = self.indicator_connector
         age = connector.ndtime2age(ndtime)
 
-        if connector.reconstruction_age is not None:
-            if abs(age - connector.reconstruction_age) < connector.delta_t:
-                return
+        # The age is kept on the function, not read from the connector, because
+        # one connector can serve several functions and each must be filled.
+        if (self._reconstruction_age is not None
+                and abs(age - self._reconstruction_age) < connector.delta_t):
+            return
 
         with stop_annotating():
             values = connector.get_indicator(self.mesh_coords, ndtime)
             self.dat.data_wo_with_halos[:] = values
+        self._reconstruction_age = age
 
         if annotate_tape():
             self.create_block_variable()

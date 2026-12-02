@@ -60,6 +60,8 @@ class MockGplatesConnector:
         self.delta_t = delta_t
         self.kappa = kappa
         self.reconstruction_age = None
+        # GplatesScalarFunction checks the source communicator against the mesh.
+        self.comm = MPI.COMM_WORLD
         # Simple linear time mapping: 100 Ma per ndtime unit
         self._time_factor = 100.0
         self.get_plate_velocities_call_count = 0
@@ -273,6 +275,23 @@ class TestGplatesScalarFunctionDeltaTCaching:
         assert mock_conn.get_indicator_call_count == 2
         assert bv_1 is not bv_2
 
+    def test_shared_connector_fills_every_function(self, spherical_shell_mesh):
+        # Two functions on different spaces read one connector at one age.
+        gpc = MockGplatesConnector(oldest_age=200.0, delta_t=2.0)
+        mock_conn = MockScalarFieldConnector(gpc, value=5.0)
+        functions = [
+            GplatesScalarFunction(
+                fd.FunctionSpace(spherical_shell_mesh, "CG", degree),
+                indicator_connector=mock_conn,
+            )
+            for degree in (1, 2)
+        ]
+        for f in functions:
+            f.update_plate_reconstruction(ndtime=0.0)
+        assert mock_conn.get_indicator_call_count == 2
+        for f in functions:
+            assert_allclose(f.dat.data_ro, 5.0)
+
     def test_no_tape_blocks_within_window(self, spherical_shell_mesh):
         """Repeated calls within delta_t must not add blocks to the tape."""
         V = fd.FunctionSpace(spherical_shell_mesh, "CG", 1)
@@ -469,3 +488,16 @@ class TestGplatesVelocityFunctionDeltaTCaching:
         bv_2 = vf.block_variable
         assert gpc.get_plate_velocities_call_count == 2
         assert bv_1 is not bv_2
+
+    def test_shared_connector_fills_every_function(self, spherical_shell_mesh):
+        # Two velocity functions read one connector at one age.
+        V = fd.VectorFunctionSpace(spherical_shell_mesh, "CG", 2)
+        gpc = MockGplatesConnector(oldest_age=200.0, delta_t=2.0)
+        functions = [
+            GplatesVelocityFunction(V, gplates_connector=gpc) for _ in range(2)
+        ]
+        for f in functions:
+            f.update_plate_reconstruction(ndtime=0.0)
+        assert gpc.get_plate_velocities_call_count == 2
+        assert_allclose(functions[1].dat.data_ro, functions[0].dat.data_ro)
+        assert np.abs(functions[1].dat.data_ro).max() > 0
