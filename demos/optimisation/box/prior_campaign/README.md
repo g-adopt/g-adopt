@@ -35,7 +35,11 @@ The run outputs are not in git.
 | `check_gauss_newton.py` | Checks G1 to G13 of the Gauss-Newton product on the tiny case, G11 on the 64-cell state (`--g11`), and the product prices of the box rule (`--timing`). |
 | `summarise_gn.py` | The decision rule of the Gauss-Newton box runs (tests A, B, C, the floor guard and the side readings). |
 | `test_summarise_gn.py` | Tests of `summarise_gn.py` on synthetic records. Pure Python, not part of CI. |
-| `gadi/` | The job scripts of the Gauss-Newton box runs on Gadi; see `gadi/README.md`. |
+| `path_rule.py` | The rule of the box path study: each arm against ROL, the fixed pairs, the ranking and the cylinder set. Pure Python. |
+| `test_path_rule.py` | Tests of `path_rule.py` on hand-made records and on the earlier box records. Pure Python, not part of CI. |
+| `check_path.py` | The checks of the path study: what each run used, the node check, the memory projection; with Firedrake, sigma of the Gauss-Newton rule, the floors and the gate checks P2 and P3. |
+| `test_check_path.py` | Tests of the pure-Python parts of `check_path.py`. Not part of CI. |
+| `gadi/` | The job scripts of the Gauss-Newton box runs and of the path study on Gadi; see `gadi/README.md`. |
 
 ## Locations
 

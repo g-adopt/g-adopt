@@ -1,0 +1,150 @@
+#!/bin/bash
+# The gate job of the box path study on Gadi (NOTES/team/path-study/PLAN.md section 8,
+# revision 2). The parts that the runs need come first:
+#   sigma    check_path.py sigma: sigma of the Gauss-Newton rule at the first guess of
+#            the 64-cell state, into sigma.json (review finding 5; arm Q-L22-S);
+#   floor    check_path.py floor (P6): the pinned and free floors, into floor.json;
+#   forward  the tiny reference state (forward.py, 10 steps, 16 cells);
+#   P0       the gate-1 TAO command and ROL L2 (3 iterations) with the parent code copy
+#            and with this one; compare_records.py must find them bitwise equal;
+#   P2, P3   check_path.py rol-gradient and metric on the tiny state;
+#   P4, P5   every arm of path_flags.sh on the tiny state, window 5, 40 iterations, so
+#            that the LMVM history of 10 wraps and the runs pass iteration 7, where the
+#            shifted LMVM matrix stopped the run of 2026-09-12 (review findings 1, 2,
+#            16); then check_path.py records --tiny on the 16 records;
+#   P7       check_gauss_newton.py and check_box_hessian.py on the tiny state;
+#   P8       the N-L22 command without tao_bnk_imax=0, 2 iterations, bitwise against
+#            the Gadi record gauss-newton/smoke/a-pinned-c.json of the same command;
+#   P9       check_gauss_newton.py --timing on the 64-cell state, into timing.json;
+#   P10      R-L2, Q-L22, N-L22 and G-L22 on the 64-cell state, 2 iterations (G with
+#            Krylov cap 5, so that the job ends inside its wall limit), each under
+#            /usr/bin/time -v; the peak memory of each goes to memory.txt.
+# PETSC_OPTIONS=-options_left makes petsctools report every TAO option that the solver
+# never read; check_path.py records reads the report. Every part runs even when an
+# earlier one fails; gates.status lists the exit status of each part, and the job exits
+# with status 1 when a part failed.
+#
+# Usage (through submit_path.sh gates):
+#   qsub -v CODE=<code copy>,PARENT=<parent code copy>,OUT=<gates directory> gates_path.pbs
+#
+# 12 GB bills 3 cores (6 SU per hour); 6 h is about twice the expected time.
+#PBS -P nm03
+#PBS -q normal
+#PBS -l ncpus=1,mem=12GB,walltime=06:00:00,jobfs=10GB
+#PBS -l storage=gdata/nm03+scratch/nm03+gdata/fp50
+#PBS -l wd
+#PBS -j oe
+#PBS -N ps-gates
+set -uo pipefail
+source "$CODE/demos/optimisation/box/prior_campaign/gadi/job_env.sh"
+source "$CODE/demos/optimisation/box/prior_campaign/gadi/path_flags.sh"
+export PETSC_OPTIONS="-options_left"
+record_provenance "$OUT"
+cd "$OUT"
+: > gates.status
+: > memory.txt
+failed=0
+part() {
+    # $1: name, then the command. Logs to <name>.log, appends the status.
+    local name=$1; shift
+    echo "### part $name: $* ($(date -u +%H:%M:%SZ))"
+    "$@" > "$name.log" 2>&1
+    local status=$?
+    echo "$name $status" >> "$OUT/gates.status"
+    echo "### part $name: exit status $status ($(date -u +%H:%M:%SZ))"
+    [ $status -eq 0 ] || failed=1
+}
+run_arm() {
+    # $1: run directory, $2: part name, then the arguments of inverse.py. The log is
+    # <run directory>/run.log and the record <run directory>/record.json, the layout
+    # that check_path.py records reads.
+    local dir=$1 name=$2; shift 2
+    mkdir -p "$dir"
+    echo "### part $name in $dir ($(date -u +%H:%M:%SZ))"
+    (cd "$dir" && python3 "$BOX/inverse.py" "$@" --output record.json > run.log 2>&1)
+    local status=$?
+    echo "$name $status" >> "$OUT/gates.status"
+    echo "### part $name: exit status $status ($(date -u +%H:%M:%SZ))"
+    [ $status -eq 0 ] || failed=1
+}
+peak() {
+    # $1: name. The peak resident memory of the last timed part, in kB.
+    echo "$1 $(grep 'Maximum resident set size' "$1.time" | awk '{print $NF}') kB" >> memory.txt
+}
+
+# ---- sigma and the floor, on the 64-cell state ----
+part sigma python3 "$JOBS/check_path.py" sigma "$GN_REFERENCE" --json sigma.json
+part floor python3 "$JOBS/check_path.py" floor "$GN_REFERENCE" --json floor.json
+SIGMA_RULE=
+if [ -s sigma.json ]; then
+    SIGMA_RULE=$(python3 -c 'import json, sys; print(repr(json.load(open(sys.argv[1]))["sigma"]))' sigma.json)
+fi
+export SIGMA_RULE
+echo "### sigma of the Gauss-Newton rule: ${SIGMA_RULE:-none}"
+
+# ---- the tiny state ----
+part forward python3 "$BOX/forward.py" --steps 10 --resolution 16 --output tiny-state.h5
+md5sum tiny-state.h5
+TINY=$OUT/tiny-state.h5
+GATE1=(--checkpoint "$TINY" --optimiser tao-bnls-riesz --riesz regularisation
+       --window 5 --max-it 4 --alpha-d 0 --alpha-s 0 --metric-alpha-d 1e-3
+       --metric-alpha-s 1e-3 --initial-guess observed --initial-radius 1.0)
+ROLL2=(--checkpoint "$TINY" --optimiser rol-lbfgs --riesz L2 --window 5 --max-it 3
+       --alpha-d 0 --alpha-s 0 --initial-guess observed --initial-radius 1.0)
+# P0: the parent commit runs with its own code on PYTHONPATH.
+part p0-tao-parent env PYTHONPATH="$PARENT" python3 "$PARENT/demos/optimisation/box/inverse.py" \
+    "${GATE1[@]}" --output p0-tao-parent.json
+part p0-tao-new python3 "$BOX/inverse.py" "${GATE1[@]}" --output p0-tao-new.json
+part p0-tao-compare python3 "$JOBS/compare_records.py" p0-tao-parent.json p0-tao-new.json \
+    --rows both --solves
+part p0-rol-parent env PYTHONPATH="$PARENT" python3 "$PARENT/demos/optimisation/box/inverse.py" \
+    "${ROLL2[@]}" --output p0-rol-parent.json
+part p0-rol-new python3 "$BOX/inverse.py" "${ROLL2[@]}" --output p0-rol-new.json
+part p0-rol-compare python3 "$JOBS/compare_records.py" p0-rol-parent.json p0-rol-new.json \
+    --rows both
+part p2-rol-gradient python3 "$JOBS/check_path.py" rol-gradient "$TINY" --json p2.json
+part p3-metric python3 "$JOBS/check_path.py" metric "$TINY" --json p3.json
+# P4, P5: every arm, 40 iterations; the options after the arm's flags win.
+for arm in "${PATH_ARMS[@]}"; do
+    if ! mapfile -t ARGS < <(arm_args "$arm") || [ ${#ARGS[@]} -eq 0 ]; then
+        echo "tiny-$arm 2" >> gates.status; failed=1
+        echo "### part tiny-$arm: no flags (is SIGMA_RULE set?)"
+        continue
+    fi
+    run_arm "tiny/$arm" "tiny-$arm" --checkpoint "$TINY" "${ARGS[@]}" --window 5 --max-it 40
+done
+SIGMA_ARG=()
+[ -s sigma.json ] && SIGMA_ARG=(--sigma-json "$OUT/sigma.json")
+part p4-records python3 "$JOBS/check_path.py" records tiny --tiny "${SIGMA_ARG[@]}" \
+    --json tiny-checks.json
+part p7-check-gn python3 "$JOBS/check_gauss_newton.py" "$TINY" --json box-gn.json
+part p7-box-hessian python3 "$JOBS/check_box_hessian.py" "$TINY"
+
+# ---- the 64-cell state ----
+# P8: the N-L22 flags without the zero shift are the command of a-pinned-c.json plus
+# the budget and --save-control, which change nothing in 2 iterations.
+mapfile -t N22 < <(arm_args N-L22)
+P8=()
+for ((i = 0; i < ${#N22[@]}; i++)); do
+    if [ "${N22[i]}" = "--tao-opt" ] && [ "${N22[i + 1]}" = "tao_bnk_imax=0" ]; then
+        i=$((i + 1))
+        continue
+    fi
+    P8+=("${N22[i]}")
+done
+part p8-run python3 "$BOX/inverse.py" --checkpoint "$GN_REFERENCE" "${P8[@]}" --max-it 2 \
+    --output p8-n-l22.json
+part p8-compare python3 "$JOBS/compare_records.py" "$GN_BASE/smoke/a-pinned-c.json" \
+    p8-n-l22.json --rows both --all-fields --solves
+part p9-timing python3 "$JOBS/check_gauss_newton.py" --timing "$GN_REFERENCE" --json timing.json
+for arm in R-L2 Q-L22 N-L22 G-L22; do
+    mapfile -t ARGS < <(arm_args "$arm")
+    extra=(--max-it 2)
+    [ "$arm" = G-L22 ] && extra+=(--krylov-max-it 5)
+    part "p10-$arm" /usr/bin/time -v -o "p10-$arm.time" python3 "$BOX/inverse.py" \
+        --checkpoint "$GN_REFERENCE" "${ARGS[@]}" "${extra[@]}" --output "p10-$arm.json"
+    peak "p10-$arm"
+done
+echo "### peak memory"; cat memory.txt
+echo "### status of each part"; cat gates.status
+exit $failed

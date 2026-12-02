@@ -1,0 +1,86 @@
+#!/bin/bash
+# One run of the box path study on Gadi: inverse.py, serial, with the arguments of the
+# file <run directory>/args (one argument per line), which submit_path.sh writes. The
+# record is <run directory>/record.json, rewritten after every iteration, so a run that
+# reaches the wall limit keeps its history.
+#
+# Memory (review finding 15). At 1 h and at 4 h the job appends one line to
+# <run directory>/memory.txt: the elapsed seconds, the peak and the current resident
+# memory of the largest process of the run (VmHWM and VmRSS, kB) and PBS's
+# resources_used.mem. After the second read, check_path.py memory projects the straight
+# line through the two reads to 24 h into memory-projection.txt; "MEMORY FLAG" in the
+# log means that the line passes 10 GB, and the person who watches the runs reports it.
+# Neither read opens the record.
+#
+# PETSC_OPTIONS=-options_left makes petsctools report every TAO option that the solver
+# never read; check_path.py records reads the report from pbs.log.
+#
+# Usage (through submit_path.sh runs):
+#   qsub -v CODE=<code copy>,OUT=<run directory> -N <name> -o <run directory>/pbs.log inverse_path.pbs
+#
+# 12 GB bills 3 cores, 6 SU per hour (PLAN.md section 10). The highest peak on record
+# for this case is 4.91 GB (T-ROL after 457 iterations). 24 h is 1.65 times the
+# longest expected run.
+#PBS -P nm03
+#PBS -q normal
+#PBS -l ncpus=1,mem=12GB,walltime=24:00:00,jobfs=10GB
+#PBS -l storage=gdata/nm03+scratch/nm03+gdata/fp50
+#PBS -l wd
+#PBS -j oe
+#PBS -N ps-run
+# No -e while the environment loads (the module command of Gadi can return a non-zero
+# status for a warning).
+set -uo pipefail
+source "$CODE/demos/optimisation/box/prior_campaign/gadi/job_env.sh"
+export PETSC_OPTIONS="-options_left"
+record_provenance "$OUT"
+cd "$OUT"
+mapfile -t ARGS < args
+echo "### inverse.py ${ARGS[*]}"
+START=$(date +%s)
+
+descendants() {
+    # $1: a process id. Prints the ids of every process below it.
+    local child
+    for child in $(pgrep -P "$1"); do
+        echo "$child"
+        descendants "$child"
+    done
+}
+
+read_memory() {
+    # $1: the process id of the run. Appends one line to memory.txt.
+    local hwm=0 rss=0 pid value
+    for pid in $(descendants "$1"); do
+        value=$(awk '/^VmHWM:/ {print $2}' "/proc/$pid/status" 2>/dev/null)
+        if [ -n "$value" ] && [ "$value" -gt "$hwm" ]; then
+            hwm=$value
+            rss=$(awk '/^VmRSS:/ {print $2}' "/proc/$pid/status" 2>/dev/null)
+        fi
+    done
+    local pbs
+    pbs=$(qstat -f "$PBS_JOBID" 2>/dev/null | awk '/resources_used.mem/ {print $3}')
+    echo "$(( $(date +%s) - START )) $hwm ${rss:-0} ${pbs:-unknown}" >> memory.txt
+}
+
+echo "# elapsed_s hwm_kb rss_kb pbs_mem" > memory.txt
+python3 "$BOX/inverse.py" --checkpoint "$GN_REFERENCE" "${ARGS[@]}" --output record.json &
+RUN=$!
+(
+    sleep 3600
+    read_memory "$RUN"
+    sleep 10800
+    read_memory "$RUN"
+    if ! python3 "$JOBS/check_path.py" memory memory.txt > memory-projection.txt 2>&1; then
+        echo "### MEMORY FLAG: the projection to 24 h passes 10 GB (memory-projection.txt)"
+    fi
+) &
+WATCH=$!
+wait "$RUN"
+status=$?
+# The watcher and its sleep end with the run.
+pkill -P "$WATCH" 2>/dev/null
+kill "$WATCH" 2>/dev/null
+echo "### done $(date -u +%Y-%m-%dT%H:%M:%SZ), exit status $status"
+qstat -f "$PBS_JOBID" 2>/dev/null | grep -E "resources_used|exec_host" || true
+exit $status
