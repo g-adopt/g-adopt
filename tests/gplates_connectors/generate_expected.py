@@ -18,4 +18,11 @@ if __name__ == "__main__":
         for step, (producer, cores) in RUNS.items()
         if cores == 1
     }
-    pd.concat(frames, names=["producer"]).to_pickle(CASE_DIR / "expected.pkl")
+    reference = pd.concat(frames, names=["producer"])
+    # Labels as plain Python strings, so the pickle loads without pyarrow.
+    reference.index = reference.index.set_levels(
+        [level.astype(object) if level.dtype.kind != "i" else level
+         for level in reference.index.levels]
+    )
+    reference.columns = reference.columns.astype(object)
+    reference.to_pickle(CASE_DIR / "expected.pkl")
