@@ -8,6 +8,7 @@ import urllib.error
 import zipfile
 from pathlib import Path
 from unittest.mock import MagicMock, PropertyMock, patch
+from mpi4py import MPI
 
 DUMMY_RECONSTRUCTION = {
     "plate_files": {
@@ -98,6 +99,16 @@ def test_invalid_reconstruction(tmp_path):
 def test_download_reconstruction(tmp_path, mock_reconstruction, mock_urlopen):
     urlopen, headers, read = mock_urlopen
     ensure_reconstruction("dummy", tmp_path)
+    assert (tmp_path / "dummy").is_dir()
+    assert all((tmp_path / "dummy" / fn).exists() for fn in "abcd")
+    urlopen.assert_called_once_with("https://data.gadopt.org/github-actions/dummy.zip")
+    headers.return_value.get_content_type.assert_called_once()
+    read.assert_called_once()
+
+
+def test_download_reconstruction_comm(tmp_path, mock_reconstruction, mock_urlopen):
+    urlopen, headers, read = mock_urlopen
+    ensure_reconstruction("dummy", tmp_path, comm=MPI.COMM_SELF)
     assert (tmp_path / "dummy").is_dir()
     assert all((tmp_path / "dummy" / fn).exists() for fn in "abcd")
     urlopen.assert_called_once_with("https://data.gadopt.org/github-actions/dummy.zip")

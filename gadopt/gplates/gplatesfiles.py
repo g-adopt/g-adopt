@@ -148,7 +148,9 @@ def download_reconstruction(reconstruction: str, base_path: Path) -> None:
         )
 
 
-def check_and_get_absolute_paths(base_path: Path, reconstruction: str) -> dict[str, list[str]]:
+def check_and_get_absolute_paths(
+    base_path: Path, reconstruction: str, *, comm: MPI.Comm = MPI.COMM_WORLD
+) -> dict[str, list[str]]:
     """Checks that a reconstruction exists or downloads it
 
     If an object exists in base_path with the directory name expected by the provided
@@ -160,6 +162,7 @@ def check_and_get_absolute_paths(base_path: Path, reconstruction: str) -> dict[s
     Args:
         base_path: Top-level directory to extract the reconstruction
         reconstruction: Name of the reconstruction
+        comm: MPI communicator on which to test for reconstruction existence. Defaults to MPI_COMM_WORLD
 
     Raises:
         PermissionError: Attempted to download to a directory without write permissions
@@ -180,7 +183,7 @@ def check_and_get_absolute_paths(base_path: Path, reconstruction: str) -> dict[s
 
     # If MPI rank 0 cannot see the reconstructions directory, have it attempt
     # to download it based on the information in the reconstructions dict
-    if not base_path.exists() and MPI.COMM_WORLD.rank == 0:
+    if not base_path.exists() and comm.rank == 0:
         # Make sure the top-level directory is there
         try:
             base_path.parent.mkdir(parents=True, exist_ok=True)
@@ -214,7 +217,7 @@ def check_and_get_absolute_paths(base_path: Path, reconstruction: str) -> dict[s
             download_reconstruction(reconstruction, base_path)
 
     # Wait for rank 0 to complete the check/download/unzip process
-    MPI.COMM_WORLD.Barrier()
+    comm.Barrier()
 
     filenames = reconstructions[reconstruction]["plate_files"]
     # Check if all files are present on all ranks. Note that this will raise an exception if the
@@ -246,12 +249,15 @@ def check_and_get_absolute_paths(base_path: Path, reconstruction: str) -> dict[s
     }
 
 
-def ensure_reconstruction(reconstruction: str, base_path: str | Path) -> dict[str, list[str]]:
+def ensure_reconstruction(
+    reconstruction: str, base_path: str | Path, *, comm: MPI.Comm = MPI.COMM_WORLD
+) -> dict[str, list[str]]:
     """User entrypoint for reconstruction gathering
 
     Args:
         base_path: Top-level directory to extract the reconstruction
         reconstruction: Name of the reconstruction
+        comm: MPI communicator on which to test for reconstruction existence. Defaults to MPI_COMM_WORLD
 
     Raises:
         ValueError: Invalid reconstruction passed
@@ -264,4 +270,4 @@ def ensure_reconstruction(reconstruction: str, base_path: str | Path) -> dict[st
 
     base_path = Path(base_path) / reconstructions[reconstruction]["directory"]
 
-    return check_and_get_absolute_paths(base_path, reconstruction)
+    return check_and_get_absolute_paths(base_path, reconstruction, comm=comm)
