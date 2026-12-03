@@ -183,41 +183,58 @@ def check_and_get_absolute_paths(
 
     # If MPI rank 0 cannot see the reconstructions directory, have it attempt
     # to download it based on the information in the reconstructions dict
+    stored_exc = None
+    exc_msg = None
     if not base_path.exists() and comm.rank == 0:
         # Make sure the top-level directory is there
         try:
             base_path.parent.mkdir(parents=True, exist_ok=True)
-        except PermissionError:
-            # Re-raise with a more useful message
-            raise PermissionError(
-                f"Extraction directory {base_path.parent} does not exist and you do not have permission to create it."
-            )
-        # Is there a zipfile present that we can extract? Try base_path/<directory>.zip
-        # and if a URL has been provided, base_path/<url path basename>
-        possible_zip_files = [base_path.with_suffix(".zip")]
-        url = reconstructions[reconstruction].get("url")
-        if url is not None:
-            possible_zip_files.append(base_path / Path(url.split('?')[0]).name)
-        for zippath in possible_zip_files:
-            if zippath.exists():
-                try:
-                    extract_zip_reconstruction(zippath, base_path.parent)
-                except zipfile.BadZipFile:
-                    # The zipfile wasn't a zipfile
-                    download_reconstruction(reconstruction, base_path)
-                except PermissionError:
-                    raise PermissionError(f"No write permission on directory {base_path.parent}, cannot extract reconstruction.")
-                else:
-                    # The zipfile extracted successfully but didn't contain the directory
-                    # we needed
-                    if not base_path.exists():
+        except PermissionError as e:
+            # Hold on to the exception and raise it after the MPI barrier
+            stored_exc = e
+            exc_msg = f"Extraction directory {base_path.parent} does not exist and you do not have permission to create it."
+
+        if stored_exc is None:
+            # Is there a zipfile present that we can extract? Try base_path/<directory>.zip
+            # and if a URL has been provided, base_path/<url path basename>
+            possible_zip_files = [base_path.with_suffix(".zip")]
+            url = reconstructions[reconstruction].get("url")
+            if url is not None:
+                possible_zip_files.append(base_path / Path(url.split('?')[0]).name)
+            for zippath in possible_zip_files:
+                if zippath.exists():
+                    try:
+                        extract_zip_reconstruction(zippath, base_path.parent)
+                    except zipfile.BadZipFile:
+                        # The zipfile wasn't a zipfile
                         download_reconstruction(reconstruction, base_path)
-                break
-        else:
-            download_reconstruction(reconstruction, base_path)
+                    # Hold on to the exception and raise it after the MPI barrier
+                    except PermissionError as e:
+                        stored_exc = e
+                        exc_msg = f"No write permission on directory {base_path.parent}, cannot extract reconstruction."
+                    else:
+                        # The zipfile extracted successfully but didn't contain the directory
+                        # we needed
+                        if not base_path.exists():
+                            download_reconstruction(reconstruction, base_path)
+                    break
+            else:
+                try:
+                    download_reconstruction(reconstruction, base_path)
+                # Hold on to the exception and raise it after the MPI barrier
+                except MissingReconstructionException as e:
+                    stored_exc = e
+                except PermissionError as e:
+                    stored_exc = e
 
     # Wait for rank 0 to complete the check/download/unzip process
     comm.Barrier()
+
+    # Raise any stored exception
+    if stored_exc is not None:
+        if exc_msg is not None:
+            stored_exc.add_note(exc_msg)
+        raise stored_exc
 
     filenames = reconstructions[reconstruction]["plate_files"]
     # Check if all files are present on all ranks. Note that this will raise an exception if the
