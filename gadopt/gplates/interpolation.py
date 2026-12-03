@@ -1,0 +1,229 @@
+"""Interpolate source channels onto target nodes on a sphere.
+
+The split between geometry and gathering is the design point here. Building a
+``cKDTree`` over the source cloud and querying it for every target node costs
+far more than the weighted sum that follows, and that cost depends only on the
+source cloud, the target nodes and the configuration.
+``SphericalKNNInterpolator.geometry`` therefore returns a dict of
+neighbour indices and weights that every output reading the same source at the
+same age can reuse, and ``gather`` applies that geometry to one channel at a
+time. The source-side cache in ``Source.get_or_build_geometry`` is what actually
+holds the geometry between siblings; see ``gadopt.gplates.sources``.
+
+The geometry also carries the mask ``outside_source_range``, True for target
+nodes whose nearest source point is further away than
+``InterpolationConfig.max_source_separation_rad``. That mask is how a bounded
+source, a continental polygon for example, tells an output to use its fallback.
+"""
+
+
+from dataclasses import dataclass
+
+import numpy as np
+from scipy.spatial import cKDTree
+
+__all__ = [
+    "InterpolationConfig",
+    "SphericalKNNInterpolator",
+]
+
+# The great-circle angle whose unit-sphere chord is 0.04, about 2.3 degrees.
+DEFAULT_GAUSSIAN_WIDTH_RAD = 2.0 * np.arcsin(0.04 / 2.0)
+
+# Smallest radius used to project a point onto the unit sphere, in the units of
+# the coordinates, so that a point at the origin does not divide by zero.
+_MIN_RADIUS = 1e-10
+
+# Unit-sphere chord below which a target node counts as sitting on a source
+# point. It also floors the inverse-distance denominator.
+_MIN_CHORD = 1e-10
+
+
+@dataclass(frozen=True)
+class InterpolationConfig:
+    """Configure spherical nearest-neighbour interpolation.
+
+    Both angles are given as great-circle angles on the sphere, in radians,
+    because that is the unit a user can reason about: it is a distance along
+    the surface, independent of the mesh radius. The interpolator converts them
+    to unit-sphere chord lengths internally, since that is what ``cKDTree``
+    measures in three dimensions.
+
+    Args:
+        kernel: Weighting kernel, either ``"idw"`` (inverse distance) or
+            ``"gaussian"``.
+        neighbor_count: Maximum number of source points to query for each
+            target node.
+        max_source_separation_rad: Great-circle angle beyond which a source
+            point counts as out of range. A value of pi disables the test.
+        gaussian_width_rad: Great-circle angle used as the Gaussian width.
+            Ignored when ``kernel`` is ``"idw"``.
+
+    Raises:
+        ValueError: If the kernel is unknown, or any angle or count is outside
+            its valid range.
+    """
+
+    VALID_KERNELS = ("idw", "gaussian")
+
+    kernel: str = "gaussian"
+    neighbor_count: int = 50
+    max_source_separation_rad: float = 0.1
+    gaussian_width_rad: float = DEFAULT_GAUSSIAN_WIDTH_RAD
+
+    def __post_init__(self):
+        if self.kernel not in self.VALID_KERNELS:
+            raise ValueError(
+                f"kernel must be one of {self.VALID_KERNELS}, got '{self.kernel}'"
+            )
+        if self.neighbor_count < 1:
+            raise ValueError(f"neighbor_count must be at least 1, got {self.neighbor_count}")
+        if self.max_source_separation_rad <= 0:
+            raise ValueError(
+                f"max_source_separation_rad must be positive, got {self.max_source_separation_rad}"
+            )
+        # An angle of pi includes the complete sphere. Larger angles make the
+        # chord threshold decrease and reverse the intended comparison.
+        if self.max_source_separation_rad > np.pi:
+            raise ValueError(
+                f"max_source_separation_rad must be at most pi ({np.pi:.6f} rad, "
+                f"antipodal), got {self.max_source_separation_rad}. It is a "
+                f"great-circle angle in radians; pi already disables the "
+                f"outside_source_range test."
+            )
+        if self.gaussian_width_rad <= 0:
+            raise ValueError(
+                f"gaussian_width_rad must be positive, got {self.gaussian_width_rad}"
+            )
+        if self.gaussian_width_rad > np.pi:
+            raise ValueError(
+                "gaussian_width_rad must be at most pi radians, "
+                f"got {self.gaussian_width_rad}"
+            )
+
+
+def _angle_to_chord(angle: float) -> float:
+    """Convert a great-circle angle to a unit-sphere chord length.
+
+    An angle of pi (antipodal) maps to infinity rather than to the true chord
+    of 2, so that a caller asking for the whole sphere gets a threshold nothing
+    can exceed. The exact value 2 would still reject points at machine
+    precision on the far side.
+
+    Args:
+        angle: Great-circle angle in radians.
+
+    Returns:
+        The chord length ``2 * sin(angle / 2)``, or infinity for an angle of pi
+        or more.
+    """
+    if angle >= np.pi:
+        return np.inf
+    return 2.0 * np.sin(angle / 2.0)
+
+
+class SphericalKNNInterpolator:
+    """Build the interpolation geometry for a source cloud.
+
+    ``geometry`` does the expensive part once for a source cloud and returns a
+    dict that callers treat as read-only, because siblings share it. The
+    module-level ``gather`` function then reads one channel through that
+    geometry and allocates its own result.
+
+    Args:
+        config: Interpolation settings. Defaults to ``InterpolationConfig()``.
+    """
+
+    def __init__(self, config: InterpolationConfig | None = None):
+        self.config = config or InterpolationConfig()
+
+    def geometry(
+        self,
+        source_xyz: np.ndarray,
+        target_coords: np.ndarray,
+    ) -> dict:
+        """Build the interpolation geometry for a source cloud.
+
+        Both point-sets are projected onto the unit sphere before the query, so
+        that source points reconstructed at one radius and mesh nodes sitting
+        at another still compare by angular distance alone.
+
+        The returned dict carries no channel data, which is what makes it
+        shareable between every output reading this source.
+
+        Args:
+            source_xyz: Source point coordinates, shape ``(n_source, 3)``.
+            target_coords: Target node coordinates, shape ``(n_target, 3)``.
+
+        Returns:
+            A dictionary with the neighbour indices ``idx``, the mask
+            ``outside_source_range``, and a ``k1`` flag. When ``k1`` is False
+            the geometry also carries the normalised ``weights``. Treat it as
+            read-only.
+        """
+        chord_threshold = _angle_to_chord(self.config.max_source_separation_rad)
+
+        r_source = np.linalg.norm(source_xyz, axis=1)
+        unit_source = source_xyz / np.maximum(r_source[:, np.newaxis], _MIN_RADIUS)
+
+        r_target = np.linalg.norm(target_coords, axis=1)
+        unit_target = target_coords / np.maximum(r_target[:, np.newaxis], _MIN_RADIUS)
+
+        tree = cKDTree(unit_source)
+        k = min(self.config.neighbor_count, len(source_xyz))
+        source_chord_distances, idx = tree.query(unit_target, k=k)
+
+        if k == 1:
+            return {
+                "k1": True,
+                "idx": idx,
+                "outside_source_range": source_chord_distances > chord_threshold,
+            }
+
+        outside_source_range = source_chord_distances[:, 0] > chord_threshold
+
+        if self.config.kernel == "gaussian":
+            gaussian_chord_width = 2.0 * np.sin(self.config.gaussian_width_rad / 2.0)
+            # Measured from the nearest neighbour, so the largest weight is one
+            # and the sum cannot underflow far from the cloud.
+            nearest = source_chord_distances[:, :1]
+            weights = np.exp(
+                -(source_chord_distances**2 - nearest**2)
+                / (2 * gaussian_chord_width**2)
+            )
+        else:
+            weights = 1.0 / np.maximum(source_chord_distances, _MIN_CHORD)
+            # A target on a source point takes that point's value, instead of a
+            # weight of order 1 / _MIN_CHORD that only nearly dominates the sum.
+            exact_match = source_chord_distances[:, 0] < _MIN_CHORD
+            weights[exact_match] = 0.0
+            weights[exact_match, 0] = 1.0
+
+        weights /= weights.sum(axis=1, keepdims=True)
+
+        return {
+            "k1": False,
+            "idx": idx,
+            "outside_source_range": outside_source_range,
+            "weights": weights,
+        }
+
+
+def gather(geometry: dict, prop: np.ndarray) -> np.ndarray:
+    """Gather one channel through a geometry dict.
+
+    Nothing in the geometry is modified, since several outputs hold the
+    same arrays.
+
+    Args:
+        geometry: The dict returned by ``SphericalKNNInterpolator.geometry``.
+        prop: Source channel values, shape ``(n_source,)``.
+
+    Returns:
+        The interpolated values at the target nodes, shape
+        ``(n_target,)``.
+    """
+    idx = geometry["idx"]
+    if geometry["k1"]:
+        return prop[idx].copy()
+    return np.sum(geometry["weights"] * prop[idx], axis=1)

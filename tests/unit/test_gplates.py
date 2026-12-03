@@ -6,17 +6,19 @@ from gadopt import *
 from gadopt.gplates import GplatesVelocityFunction, pyGplatesConnector, ensure_reconstruction
 
 
-def test_obtain_muller_2022_se():
+def test_ensure_reconstruction_downloads_muller_2022_se():
     gplates_data_path = Path(__file__).resolve().parents[2] / "demos/mantle_convection/gplates_global"
     plate_reconstruction_files_with_path = ensure_reconstruction("Muller 2022 SE v1.2", gplates_data_path)
 
     # Check if the files are downloaded and accessible
-    for file_list in plate_reconstruction_files_with_path.values():
+    # Values can be lists (rotation/topology files) or strings (polygon files)
+    for files in plate_reconstruction_files_with_path.values():
+        file_list = files if isinstance(files, list) else [files]
         for file_path in file_list:
             assert Path(file_path).exists(), f"{file_path} does not exist."
 
 
-def test_gplates(write_pvd=False):
+def test_velocity_reconstruction_regression(write_pvd=False):
     gplates_data_path = Path(__file__).resolve().parents[2] / "demos/mantle_convection/gplates_global"
 
     # Set up geometry:
@@ -64,7 +66,7 @@ def test_gplates(write_pvd=False):
         radial_component = assemble(inner(gplates_function, FacetNormal(mesh)) * ds_t)
 
         # Assert that radial component is essentially zero
-        assert abs(radial_component) < 5e-9, f"Radial component at time {t} Ma is {radial_component}, should be 0"
+        assert abs(radial_component) < 5e-9, f"Radial component at time {t} Ma is {radial_component}; expected 0"
 
         surface_rms.append(sqrt(assemble(inner(gplates_function, gplates_function) * ds_t)))
 
