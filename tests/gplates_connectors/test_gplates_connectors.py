@@ -55,12 +55,15 @@ def read_results(name):
 def test_matches_serial_reference(step, producer):
     observed = read_results(f"{step}.dat")
     expected = pd.read_pickle(CASE_DIR / "expected.pkl").loc[producer]
-    pd.testing.assert_index_equal(observed.index, expected.index)
+    # The reference labels are plain Python strings: compare their values only.
+    assert list(observed.index) == list(expected.index)
     pd.testing.assert_frame_equal(
-        observed[INTEGRALS], expected[INTEGRALS], rtol=INTEGRAL_RTOL, atol=INTEGRAL_ATOL
+        observed[INTEGRALS], expected[INTEGRALS], rtol=INTEGRAL_RTOL,
+        atol=INTEGRAL_ATOL, check_index_type=False, check_column_type=False,
     )
     pd.testing.assert_frame_equal(
-        observed[EXTREMA], expected[EXTREMA], rtol=0.0, atol=EXTREMA_ATOL
+        observed[EXTREMA], expected[EXTREMA], rtol=0.0, atol=EXTREMA_ATOL,
+        check_index_type=False, check_column_type=False,
     )
 
 
