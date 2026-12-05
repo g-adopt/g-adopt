@@ -113,3 +113,45 @@ and the files below. The rule is `../path_rule.py`, and the checks are
    --json checks.json` and `path_rule.py --run <arm>=<record> ... --floor-json
    ~/runs/path-study/gates/floor.json --sigma-json ... --checks checks.json --json
    verdict.json`.
+
+## The second box study (NOTES/team/next-ideas/PLAN.md, revision 2)
+
+Compute on project `au88`; every directory on `/scratch/q97/sg8812/hessian/next-ideas/`
+(DECISIONS item 33). The reference state, the images, the environment file and the
+path-study records stay on `/scratch/nm03`. Every job requests
+`-l storage=gdata/nm03+scratch/nm03+scratch/q97+gdata/fp50`.
+
+| file | purpose |
+|---|---|
+| `ideas_env.sh` | The environment block of the study: `ENV_FILE` (default the scratch copy of the path study), the base directory, the path-study records, the parent code copy for G0, and `CODE_COMMIT` from `CODE_STATE` for the records. |
+| `ideas_flags.sh` | The flags of the arms of parts 2 to 4 (`ideas_args <arm>`), `IDEAS_ARMS_2`, `_3`, `_4`. Part 2 needs `BETA_JSON` (and `BETA_C` for G-Bc). |
+| `gates_ideas.pbs` | The gate job of one part (`PART`): G0 (bitwise against the path-study code and records) and the checks of the part. 12 GB, 8 h. |
+| `spectrum.pbs` | One spectrum job of part 1 (`STEP=first` or `second`). 12 GB, 5 h. |
+| `inverse_ideas.pbs` | One run with the arguments of `<run directory>/args`. 12 GB, 24 h. |
+| `submit_ideas.sh` | Phases `gates <part>`, `spectrum`, `runs <part>`. Runs on a Gadi login node. |
+
+Procedure:
+
+1. Commit and push the reviewed code on reunion. Run
+   `sync_code.sh <commit> /scratch/q97/sg8812/hessian/next-ideas/code-<short>`.
+2. Gate job of a part: `submit_ideas.sh <code> gates <part>`. Part 2 needs
+   `part1/beta.json` (step 5). Wait for state `F` with `qstat -x <job id>`.
+3. Read `part<n>/gates/gates.status` and the log of each check; write
+   `NOTES/team/next-ideas/GATES-<n>.md`.
+4. Part 1: `submit_ideas.sh <code> spectrum` (S-first, S-L0, S-L10, S-L22, S-L50, S-full,
+   S-T-first, S-T; the second passes wait for their first pass).
+5. Part 1, on reunion: fetch the `part1` directories (the `.npz` files too), run
+   `spectrum.py combine --gn S-L22/second.npz --full S-full/second.npz --json combined.json`,
+   then `spectrum_rule.py --spectrum 0=S-L0/second.json --spectrum 0.1=... --spectrum
+   0.22071129807892717=... --spectrum 0.5=... --truth S-T/second.json --full combined.json
+   --tol-json gates/tol.json --ritz-record ~/runs/path-study/G-L22/record.json --json
+   beta.json`. Copy `beta.json` to `part1/beta.json` on Gadi.
+6. Runs of parts 2 to 4: `submit_ideas.sh <code> runs <part>`.
+7. Node check of each run once, with `check_ideas.py node <run directory>` (Python 3.6 of
+   the login node works). Read nothing else of a record before every run of the part has
+   state `F`.
+8. Fetch, then on reunion `check_ideas.py records <part dir> --part <n> --beta-json
+   beta.json --json checks.json` and `ideas_rule.py --part <n> --run ... --floor-json
+   ~/runs/path-study/gates/floor.json --beta-json beta.json --checks checks.json --json
+   verdict.json`, with the reused path-study records as `--run` and, for part 2, the T
+   records as `--reading`.

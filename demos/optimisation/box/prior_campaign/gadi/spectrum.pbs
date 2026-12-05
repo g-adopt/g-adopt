@@ -1,0 +1,36 @@
+#!/bin/bash
+# One spectrum job of part 1 of the second box study (spectrum.py; PLAN.md section 3).
+#
+# Variables (qsub -v): CODE, OUT (the job directory), ENV_FILE, STEP (first or second),
+# and for STEP=first POINT (first-guess or truth); for STEP=second FIRST (the npz of the
+# first pass), L (the length of the metric) and HESSIAN (gn or full).
+#
+# Outputs in OUT: first.npz and first.json, or second.npz and second.json, and pbs.log.
+# One Gauss-Newton product at 64 cells is about 97 s; 80 products are about 2.2 h, so
+# 5 h is the limit (the full Hessian costs 101 s a product).
+#PBS -P au88
+#PBS -q normal
+#PBS -l ncpus=1,mem=12GB,walltime=05:00:00,jobfs=10GB
+#PBS -l storage=gdata/nm03+scratch/nm03+scratch/q97+gdata/fp50
+#PBS -l wd
+#PBS -j oe
+#PBS -N ni-spectrum
+set -uo pipefail
+source "$CODE/demos/optimisation/box/prior_campaign/gadi/ideas_env.sh"
+record_provenance "$OUT"
+cd "$OUT"
+case $STEP in
+first)
+    python3 "$BOX/spectrum.py" first "$GN_REFERENCE" --point "$POINT" --out first.npz \
+        --json first.json ;;
+second)
+    python3 "$BOX/spectrum.py" second "$GN_REFERENCE" --first "$FIRST" --prior-L "$L" \
+        --hessian "$HESSIAN" --out second.npz --json second.json ;;
+*)
+    echo "unknown STEP $STEP" >&2
+    exit 2 ;;
+esac
+status=$?
+echo "### done $(date -u +%Y-%m-%dT%H:%M:%SZ), exit status $status"
+qstat -f "$PBS_JOBID" 2>/dev/null | grep -E "resources_used|exec_host" || true
+exit $status

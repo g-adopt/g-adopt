@@ -39,7 +39,13 @@ The run outputs are not in git.
 | `test_path_rule.py` | Tests of `path_rule.py` on hand-made records and on the earlier box records. Pure Python, not part of CI. |
 | `check_path.py` | The checks of the path study: what each run used, the node check, the memory projection; with Firedrake, sigma of the Gauss-Newton rule, the floors and the gate checks P2 and P3. |
 | `test_check_path.py` | Tests of the pure-Python parts of `check_path.py`. Not part of CI. |
-| `gadi/` | The job scripts of the Gauss-Newton box runs and of the path study on Gadi; see `gadi/README.md`. |
+| `spectrum_rule.py` | Part 1 of the second box study: from the spectra of `../spectrum.py` to `beta.json` (resolved count, counts above thresholds, beta_c, the continuation schedules, the bias reading). Pure Python. |
+| `test_spectrum_rule.py` | Tests of `spectrum_rule.py`, with the Ritz values of the path-study and T-run records. Not part of CI. |
+| `ideas_rule.py` | Parts 2 to 4 of the second box study: validity, each arm against R-L2, the fixed pairs, the ranking, the bias of the fixed-beta arms, the prices per forward model. Pure Python. |
+| `test_ideas_rule.py` | Tests of `ideas_rule.py` on records built from the real path-study and T-run records. Not part of CI. |
+| `check_ideas.py` | The checks of the second box study: what each run used, the stage, memory and tolerance checks; with Firedrake, the gate checks of the four parts. |
+| `test_check_ideas.py` | Tests of the pure-Python parts of `check_ideas.py`. Not part of CI. |
+| `gadi/` | The job scripts of the Gauss-Newton box runs, the path study and the second box study on Gadi; see `gadi/README.md`. |
 
 ## Locations
 

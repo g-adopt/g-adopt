@@ -1,0 +1,244 @@
+#!/bin/bash
+# The gate job of one part of the second box study on Gadi (NOTES/team/next-ideas/PLAN.md,
+# revision 2, sections 3.7, 4.6, 5.4, 6.6 and 8). PART (1 to 4) selects the checks.
+#
+# Every part starts with G0, the code identity:
+#   G0a  the gate-1 TAO command and ROL L2 on the tiny state with the code of the
+#        path-study runs (PARENT_CODE) and with this copy; compare_records.py bitwise;
+#   G0b  the R-L2 and G-L22 flags of the path study on the 64-cell state, 2 iterations,
+#        against rows 0 to 2 of the path-study records, bitwise. This is what lets the
+#        rule pair the new records with the reused ones.
+# Part 1: S1 dense check of the randomised method on the tiny state (writes tol.json),
+#   S2 the first pass does not depend on L, S3 the Gauss-Newton checks, S4 the timing,
+#   S5 spectrum.py on the tiny state and its refusal of a first pass of another mesh.
+# Part 2: W0 the wrapper at beta 0 against the plain commands (bitwise), W1 Taylor
+#   tests and Gauss-Newton plus the term, W2 and W2b the wrapper against the taped
+#   T-run objective, W3 a rejected ROL step and ROL's gradient, W4 the stage ends,
+#   W5 the observed mean, W6 every arm on the tiny state, W7 two stages at 64 cells
+#   and the memory after them (needs BETA_JSON, the beta.json of part 1).
+# Part 3: A1 to A3 the anisotropic metric, the three arms on the tiny state, A-5-1 at
+#   64 cells for 2 iterations.
+# Part 4: V1 the twin with imposed velocities, V2 Taylor tests and replays of both new
+#   tapes, V3 the velocity share, the four arms on the tiny state, G-TU and G-I at 64
+#   cells for 2 iterations.
+# Every check runs even when an earlier one fails; gates.status lists the exit status of
+# each check and ends with "complete <0 or 1>", which submit_ideas.sh runs requires.
+#
+# Usage (through submit_ideas.sh gates <part>):
+#   qsub -v CODE=<code copy>,OUT=<gates directory>,PART=<n>,ENV_FILE=<file>[,BETA_JSON=<file>] \
+#        gates_ideas.pbs
+#
+# 12 GB bills 3 cores (6 SU per hour); 8 h is the limit (part 2 expects about 5 h).
+#PBS -P au88
+#PBS -q normal
+#PBS -l ncpus=1,mem=12GB,walltime=08:00:00,jobfs=10GB
+#PBS -l storage=gdata/nm03+scratch/nm03+scratch/q97+gdata/fp50
+#PBS -l wd
+#PBS -j oe
+#PBS -N ni-gates
+set -uo pipefail
+source "$CODE/demos/optimisation/box/prior_campaign/gadi/ideas_env.sh"
+export PETSC_OPTIONS="-options_left"
+record_provenance "$OUT"
+cd "$OUT"
+: > gates.status
+failed=0
+part() {
+    # $1: name, then the command. Logs to <name>.log, appends the status.
+    local name=$1; shift
+    echo "### part $name: $* ($(date -u +%H:%M:%SZ))"
+    "$@" > "$name.log" 2>&1
+    local status=$?
+    echo "$name $status" >> "$OUT/gates.status"
+    echo "### part $name: exit status $status ($(date -u +%H:%M:%SZ))"
+    [ $status -eq 0 ] || failed=1
+}
+run_arm() {
+    # $1: run directory, $2: part name, then the arguments of inverse.py.
+    local dir=$1 name=$2; shift 2
+    mkdir -p "$dir"
+    echo "### part $name in $dir ($(date -u +%H:%M:%SZ))"
+    (cd "$dir" && python3 "$BOX/inverse.py" "$@" --output record.json > run.log 2>&1)
+    local status=$?
+    echo "$name $status" >> "$OUT/gates.status"
+    echo "### part $name: exit status $status ($(date -u +%H:%M:%SZ))"
+    [ $status -eq 0 ] || failed=1
+}
+path_arm_args() {
+    # The flags of a path-study arm. path_flags.sh defines arrays with the names of
+    # ideas_flags.sh (PINNED, NEWTON), so it is read in a subshell only.
+    ( source "$JOBS/gadi/path_flags.sh" && arm_args "$1" )
+}
+expect_status() {
+    # $1: the expected status, then the command: passes when the command exits with it.
+    local want=$1; shift
+    "$@"
+    [ $? -eq "$want" ]
+}
+
+# ---- G0: code identity ----
+part forward python3 "$BOX/forward.py" --steps 10 --resolution 16 --output tiny-state.h5
+md5sum tiny-state.h5
+TINY=$OUT/tiny-state.h5
+GATE1=(--checkpoint "$TINY" --optimiser tao-bnls-riesz --riesz regularisation
+       --window 5 --max-it 4 --alpha-d 0 --alpha-s 0 --metric-alpha-d 1e-3
+       --metric-alpha-s 1e-3 --initial-guess observed --initial-radius 1.0)
+ROLL2=(--checkpoint "$TINY" --optimiser rol-lbfgs --riesz L2 --window 5 --max-it 3
+       --alpha-d 0 --alpha-s 0 --initial-guess observed --initial-radius 1.0)
+part g0a-tao-parent env PYTHONPATH="$PARENT_CODE" python3 \
+    "$PARENT_CODE/demos/optimisation/box/inverse.py" "${GATE1[@]}" --output g0a-tao-parent.json
+part g0a-tao-new python3 "$BOX/inverse.py" "${GATE1[@]}" --output g0a-tao-new.json
+part g0a-tao-compare python3 "$JOBS/compare_records.py" g0a-tao-parent.json \
+    g0a-tao-new.json --rows both --solves
+part g0a-rol-parent env PYTHONPATH="$PARENT_CODE" python3 \
+    "$PARENT_CODE/demos/optimisation/box/inverse.py" "${ROLL2[@]}" --output g0a-rol-parent.json
+part g0a-rol-new python3 "$BOX/inverse.py" "${ROLL2[@]}" --output g0a-rol-new.json
+part g0a-rol-compare python3 "$JOBS/compare_records.py" g0a-rol-parent.json \
+    g0a-rol-new.json --rows both
+for arm in R-L2 G-L22; do
+    mapfile -t ARGS < <(path_arm_args "$arm")
+    part "g0b-$arm" python3 "$BOX/inverse.py" --checkpoint "$GN_REFERENCE" "${ARGS[@]}" \
+        --max-it 2 --output "g0b-$arm.json"
+    part "g0b-$arm-compare" python3 "$JOBS/compare_records.py" \
+        "$PATH_STUDY/$arm/record.json" "g0b-$arm.json" --rows both --all-fields --solves \
+        --max-rows 3
+done
+part g0c-fp50 test "$(readlink /g/data/fp50/apps/petsc/3.26.0)" = /opt/petsc-3.26.0
+
+tiny_arms() {
+    # The arms of the part on the tiny state, window 5, 40 iterations, no gradient test.
+    local arm
+    for arm in "$@"; do
+        if ! mapfile -t ARGS < <(ideas_args "$arm") || [ ${#ARGS[@]} -eq 0 ]; then
+            echo "tiny-$arm 2" >> gates.status; failed=1
+            continue
+        fi
+        run_arm "tiny/$arm" "tiny-$arm" --checkpoint "$TINY" "${ARGS[@]}" --window 5 \
+            --max-it 40 --gradient-rtol 0
+    done
+}
+
+case $PART in
+1)
+    part s1-dense python3 "$JOBS/check_ideas.py" dense-spectrum "$TINY" --json tol.json
+    part s2-first-pass-L python3 "$JOBS/check_ideas.py" first-pass-L "$TINY"
+    part s3-check-gn python3 "$JOBS/check_gauss_newton.py" "$TINY" --json box-gn.json
+    part s3-box-hessian python3 "$JOBS/check_box_hessian.py" "$TINY"
+    part s4-timing python3 "$JOBS/check_gauss_newton.py" --timing "$GN_REFERENCE" \
+        --json timing.json
+    part s5-first python3 "$BOX/spectrum.py" first "$TINY" --window 5 --directions 4 \
+        --out s5-first.npz --json s5-first.json
+    for L in 0.1 0.5; do
+        part "s5-second-$L" python3 "$BOX/spectrum.py" second "$TINY" --first s5-first.npz \
+            --prior-L "$L" --out "s5-second-$L.npz" --json "s5-second-$L.json"
+    done
+    part s5-full python3 "$BOX/spectrum.py" second "$TINY" --first s5-first.npz \
+        --prior-L 0.5 --hessian full --out s5-full.npz --json s5-full.json
+    part s5-combine python3 "$BOX/spectrum.py" combine --gn s5-second-0.5.npz \
+        --full s5-full.npz --json s5-combine.json
+    part s5-other-mesh expect_status 2 python3 "$BOX/spectrum.py" second "$GN_REFERENCE" \
+        --first s5-first.npz --prior-L 0.1 --out s5-refused.npz
+    ;;
+2)
+    # W0: the wrapper at beta 0 against the plain commands, bitwise on every row.
+    for arm in R-A22 N-L22-R G-L22; do
+        mapfile -t ARGS < <(path_arm_args "$arm")
+        TINYARGS=(--checkpoint "$TINY" "${ARGS[@]}" --window 5 --max-it 10 --gradient-rtol 0)
+        part "w0-$arm-plain" python3 "$BOX/inverse.py" "${TINYARGS[@]}" --output "w0-$arm-plain.json"
+        part "w0-$arm-beta0" python3 "$BOX/inverse.py" "${TINYARGS[@]}" --reg-beta 0 \
+            --prior-mean observed-average --output "w0-$arm-beta0.json"
+        part "w0-$arm-compare" python3 "$JOBS/compare_records.py" "w0-$arm-plain.json" \
+            "w0-$arm-beta0.json" --rows both --all-fields --solves
+    done
+    part w1-wrapper python3 "$JOBS/check_ideas.py" wrapper "$TINY"
+    part w2-t-run python3 "$JOBS/check_ideas.py" t-run "$GN_REFERENCE" \
+        --t-record "$GN_BASE/T-GN-R/record.json"
+    # W2b: the T-GN-R command (taped term) and the wrapper command, 2 iterations each.
+    mapfile -t TGNR < "$GN_BASE/T-GN-R/args"
+    part w2b-taped python3 "$BOX/inverse.py" --checkpoint "$GN_REFERENCE" "${TGNR[@]}" \
+        --max-it 2 --output w2b-taped.json
+    part w2b-wrapper python3 "$BOX/inverse.py" --checkpoint "$GN_REFERENCE" --window 80 \
+        --alpha-d 0 --alpha-s 0 --initial-guess observed --optimiser tao-bnls-riesz \
+        "${PINNED[@]}" --prior-L "$L22" --krylov-max-it 100 --tao-opt tao_bnk_imax=0 \
+        --hessian gn --initial-radius 12.8 --reg-beta 1 --prior-mean true-average-raw \
+        --max-it 2 --output w2b-wrapper.json
+    part w2b-compare python3 "$JOBS/check_ideas.py" compare-tolerance w2b-taped.json \
+        w2b-wrapper.json --row0 1e-10 --rows 1e-6 --max-rows 3
+    part w3b-rol-gradient python3 "$JOBS/check_ideas.py" rol-wrapper-gradient "$TINY"
+    part w5-m0 python3 "$JOBS/check_ideas.py" m0 "$GN_REFERENCE"
+    # The schedules of the tiny runs: the fallback values of spectrum_rule.py.
+    part tiny-beta python3 "$JOBS/spectrum_rule.py" --json tiny-beta.json
+    TINY_BETA_C=$(python3 -c 'import json, sys; print(repr(json.load(open(sys.argv[1]))["beta_c"]))' tiny-beta.json)
+    # W4: every end of a stage, for ROL, Gauss-Newton and Newton. Each case turns the
+    # other three limits off, so that only its own end can happen; the Krylov cap of 10
+    # keeps the stages short enough for the final stage to start inside the budget.
+    for kind in R-C G-C N; do
+        if [ "$kind" = N ]; then
+            mapfile -t ARGS < <(BETA_JSON=$OUT/tiny-beta.json ideas_args G-C)
+            ARGS+=(--hessian full)
+        else
+            mapfile -t ARGS < <(BETA_JSON=$OUT/tiny-beta.json ideas_args "$kind")
+        fi
+        BASEARGS=(--checkpoint "$TINY" "${ARGS[@]}" --window 5 --max-it 40 --work-budget 400)
+        [ "$kind" = R-C ] || BASEARGS+=(--krylov-max-it 10)
+        OFF=(--stage-w0 1e9 --stage-work 1e9 --stage-iterations 1000 --stage-rtol 0)
+        for case_ in iterations fall work W0; do
+            case $case_ in
+            iterations) extra=("${OFF[@]}" --stage-iterations 2) ;;
+            fall) extra=("${OFF[@]}" --stage-rtol 0.999) ;;
+            work) extra=("${OFF[@]}" --stage-work 0.5) ;;
+            W0) extra=("${OFF[@]}" --stage-w0 8) ;;
+            esac
+            run_arm "w4/$kind-$case_" "w4-$kind-$case_" "${BASEARGS[@]}" "${extra[@]}"
+            part "w4-$kind-$case_-check" python3 "$JOBS/check_ideas.py" stages \
+                "w4/$kind-$case_/record.json" --expect "$case_"
+        done
+    done
+    BETA_JSON=$OUT/tiny-beta.json BETA_C=$TINY_BETA_C tiny_arms "${IDEAS_ARMS_2[@]}"
+    part w6-records python3 "$JOBS/check_ideas.py" records tiny --part 2 --tiny \
+        --beta-json tiny-beta.json --json tiny-checks.json
+    part w3a-rejected python3 "$JOBS/check_ideas.py" rejected tiny/R-B/record.json
+    # W7: two stages of G-C and R-C at 64 cells with the schedules of part 1.
+    if [ -z "${BETA_JSON:-}" ] || [ ! -s "$BETA_JSON" ]; then
+        echo "w7 2" >> gates.status; failed=1
+        echo "### W7 needs BETA_JSON, the beta.json of part 1"
+    else
+        for arm in G-C R-C; do
+            mapfile -t ARGS < <(ideas_args "$arm")
+            extra=(--work-budget 80)
+            [ "$arm" = G-C ] && extra+=(--krylov-max-it 5)
+            part "w7-$arm" python3 "$BOX/inverse.py" --checkpoint "$GN_REFERENCE" \
+                "${ARGS[@]}" "${extra[@]}" --output "w7-$arm.json"
+            part "w7-$arm-memory" python3 "$JOBS/check_ideas.py" memory-stages "w7-$arm.json"
+        done
+    fi
+    ;;
+3)
+    part a-aniso python3 "$JOBS/check_ideas.py" aniso "$TINY"
+    tiny_arms "${IDEAS_ARMS_3[@]}"
+    part a-records python3 "$JOBS/check_ideas.py" records tiny --part 3 --tiny \
+        --json tiny-checks.json
+    mapfile -t ARGS < <(ideas_args A-5-1)
+    part a-64 python3 "$BOX/inverse.py" --checkpoint "$GN_REFERENCE" "${ARGS[@]}" \
+        --max-it 2 --krylov-max-it 5 --output a-64.json
+    ;;
+4)
+    part v1-twin python3 "$JOBS/check_ideas.py" twin "$GN_REFERENCE"
+    part v2-replay python3 "$JOBS/check_ideas.py" replay "$TINY"
+    part v3-share python3 "$JOBS/check_ideas.py" share "$GN_REFERENCE"
+    tiny_arms "${IDEAS_ARMS_4[@]}"
+    part v4-records python3 "$JOBS/check_ideas.py" records tiny --part 4 --tiny \
+        --json tiny-checks.json
+    for arm in G-TU G-I; do
+        mapfile -t ARGS < <(ideas_args "$arm")
+        part "v4-$arm-64" python3 "$BOX/inverse.py" --checkpoint "$GN_REFERENCE" \
+            "${ARGS[@]}" --max-it 2 --krylov-max-it 5 --output "v4-$arm-64.json"
+    done
+    ;;
+*)
+    echo "unknown PART $PART" >&2
+    failed=1 ;;
+esac
+echo "complete $failed" >> gates.status
+echo "### status of each check"; cat gates.status
+exit $failed

@@ -1,0 +1,37 @@
+#!/bin/bash
+# One run of the second box study on Gadi: inverse.py, serial, with the arguments of the
+# file <run directory>/args (one argument per line), which submit_ideas.sh writes. The
+# record is <run directory>/record.json, rewritten after every iteration, so a run that
+# reaches the wall limit keeps its history. The peak memory of the solver process is in
+# every record (peak_rss_kb, from getrusage); the job reads no memory itself, because
+# python3 is a launcher script and the solver runs in a child process (review of the
+# plan, finding 12).
+#
+# PETSC_OPTIONS=-options_left makes petsctools report every TAO option that the solver
+# never read; check_ideas.py records reads the report from pbs.log.
+#
+# Usage (through submit_ideas.sh runs <part>):
+#   qsub -v CODE=<code copy>,OUT=<run directory>,ENV_FILE=<file> -N <name> \
+#        -o <run directory>/pbs.log inverse_ideas.pbs
+#
+# 12 GB bills 3 cores, 6 SU per hour on normal. The longest run of the path study took
+# 14.7 h; 24 h is the limit.
+#PBS -P au88
+#PBS -q normal
+#PBS -l ncpus=1,mem=12GB,walltime=24:00:00,jobfs=10GB
+#PBS -l storage=gdata/nm03+scratch/nm03+scratch/q97+gdata/fp50
+#PBS -l wd
+#PBS -j oe
+#PBS -N ni-run
+set -uo pipefail
+source "$CODE/demos/optimisation/box/prior_campaign/gadi/ideas_env.sh"
+export PETSC_OPTIONS="-options_left"
+record_provenance "$OUT"
+cd "$OUT"
+mapfile -t ARGS < args
+echo "### inverse.py ${ARGS[*]}"
+python3 "$BOX/inverse.py" --checkpoint "$GN_REFERENCE" "${ARGS[@]}" --output record.json
+status=$?
+echo "### done $(date -u +%Y-%m-%dT%H:%M:%SZ), exit status $status"
+qstat -f "$PBS_JOBID" 2>/dev/null | grep -E "resources_used|exec_host" || true
+exit $status
