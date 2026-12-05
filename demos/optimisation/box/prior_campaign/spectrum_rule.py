@@ -31,7 +31,7 @@ Rules, in order:
    ``FALLBACK_BETA_0`` (flagged) when fewer than five values are measured.
 5. Readings that decide nothing: the bias table ``E_pred(beta)`` of the truth
    spectrum for each prior mean, with ``E_pred(1)`` of the true raw mean against the
-   0.00098 of the T runs; the kept share of curvature of the full Hessian; the Ritz
+   0.00098 of the T runs; the full over Gauss-Newton curvature of curvature of the full Hessian; the Ritz
    values of the first long Gauss-Newton solve of G-L22 beside ``lambda_i(L22)``.
 
 Only the standard library is used.
@@ -244,7 +244,7 @@ def apply(spectra, tol=None, truth=None, full=None, ritz_record=None):
         out["bias"] = bias_reading(truth, tol)
     if full is not None:
         k = summary.get(repr(L22), {}).get("k_res", 0)
-        out["full"] = {"kept_share": full["kept_share"][:k],
+        out["full"] = {"full_over_gn": full["full_over_gn"][:k],
                        "negative_full_ritz": full["negative_full_ritz"],
                        "full_ritz_top": full["full_ritz"][:10]}
     if ritz_record is not None:
@@ -273,7 +273,7 @@ def report(out):
                      f"{out['bias']['guard']}")
     if out["full"]:
         lines.append(f"full Hessian: {out['full']['negative_full_ritz']} negative Ritz "
-                     f"values; kept share {out['full']['kept_share'][:10]}")
+                     f"values; full over Gauss-Newton curvature {out['full']['full_over_gn'][:10]}")
     if out["ritz"]:
         lines.append(f"G-L22 solve {out['ritz']['solve']} Ritz values "
                      f"{[round(v, 4) for v in out['ritz']['ritz'][:10]]}")

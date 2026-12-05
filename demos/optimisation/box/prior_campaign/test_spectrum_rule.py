@@ -143,10 +143,10 @@ def test_truth_must_be_a_truth_spectrum():
 
 
 def test_full_reading_cut_to_k_res():
-    full = {"kept_share": [0.9] * 80, "negative_full_ritz": 3, "full_ritz": list(range(80))}
+    full = {"full_over_gn": [0.9] * 80, "negative_full_ritz": 3, "full_ritz": list(range(80))}
     rho = [0.0] * 25 + [1.0] * 15
     out = sr.apply(four(power_law(40), rho), tol=0.1, full=full)
-    assert len(out["full"]["kept_share"]) == 25
+    assert len(out["full"]["full_over_gn"]) == 25
 
 
 def test_command_line(tmp_path):

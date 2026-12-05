@@ -21,7 +21,7 @@ product (``gn``) or pyadjoint's full Hessian (``full``). It writes the Ritz valu
 the residual of every pair, the single-pass estimates, the anisotropy of the leading
 Ritz vectors and the bias table of section 3.5 of the plan. ``combine`` needs numpy
 only: from a ``gn`` and a ``full`` run at one L it gives ``v_i^T H v_i / lambda_i``,
-the share of the curvature that Gauss-Newton keeps along each Ritz vector.
+the full-Hessian curvature over the Gauss-Newton curvature along each Ritz vector.
 
 The problem is always J = temperature misfit (``alpha_d = alpha_s = 0``), the first
 guess ``observed``, pinned walls and the Dirichlet metric with sigma 31.594..., the
@@ -292,7 +292,7 @@ def combine(args):
     curvature = np.diag(U.T @ full["T"] @ U)
     full_ritz = np.sort(np.linalg.eigvalsh(full["T"]))[::-1]
     info = {"gn_eigenvalues": lam.tolist(), "full_curvature": curvature.tolist(),
-            "kept_share": (curvature / lam).tolist(), "full_ritz": full_ritz.tolist(),
+            "full_over_gn": (curvature / lam).tolist(), "full_ritz": full_ritz.tolist(),
             "negative_full_ritz": int(np.sum(full_ritz < 0))}
     _write_json(info, args.json)
     return 0
