@@ -19,6 +19,11 @@ the true initial temperature against the number of tape sweeps.
 | `run_campaign.sh` | Runs every optimiser for both inner products, several at a time. |
 | `calibrate_radius.sh` | Sweeps the initial trust-region radius per optimiser on a coarse mesh. |
 | `summarise_calibration.py` | Names the best radius per optimiser from that sweep. |
+| `spectrum.py` | The spectrum of the Gauss-Newton Hessian relative to the metric at the first guess or the truth (part 1 of the second box study), by `randomised_eig.py`. |
+| `randomised_eig.py` | The randomised double pass for `H v = lambda B v`, with Cholesky QR and residuals. numpy only; tests in `test_randomised_eig.py`. |
+| `regularised.py` | `RegularisedFunctional`: the term `beta/2 a(m - m0, m - m0)` added to the taped misfit off the tape (part 2). |
+| `continuation.py` | A run in stages of decreasing beta (and L), ending at beta = 0 (part 2). |
+| `stage_rule.py` | When a stage of a continuation ends. Standard library; tests on real records in `test_stage_rule.py`. |
 | `meta.py` | Demo runner metadata. |
 
 ## Run

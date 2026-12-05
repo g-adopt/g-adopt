@@ -508,7 +508,9 @@ def m0_check(state, window=80):
     m0 = problem.prior_mean("observed-average")
     free = _free_mask(problem)
     d = float(np.max(np.abs(m0.dat.data_ro[free] - stored.dat.data_ro[free])))
-    ok = _say(d < 1e-12, "W5 observed mean against Average_Temperature (free nodes)", d, 1e-12)
+    # The stored average comes from the reference run, made with other compiled kernels;
+    # agreement to 1e-10 is round-off of the quadrature.
+    ok = _say(d < 1e-10, "W5 observed mean against Average_Temperature (free nodes)", d, 1e-10)
     rf = problem.reduced_functional
     with stop_annotating():
         for kind in ("observed-average", "true-average", "true-average-raw"):
@@ -567,7 +569,7 @@ def twin(state, window=80):
     """V1: from the DQ2 truth, the free-slip and the imposed forward runs give Tobs."""
     _box()
     import numpy as np
-    from firedrake import assemble, dx, norm
+    from firedrake import assemble, dx, inner
     from pyadjoint import stop_annotating
     import spectrum as sp
     ok = True
@@ -586,7 +588,8 @@ def twin(state, window=80):
                 model["stokes_solver"].solve()
                 if model["u_ref"] is not None:
                     ref = model["u_ref"][k - model["initial_timestep"]]
-                    worst = max(worst, float(norm(u - ref)) / float(norm(ref)))
+                    worst = max(worst, float(np.sqrt(
+                        assemble(inner(u - ref, u - ref) * dx) / assemble(inner(ref, ref) * dx))))
                 model["energy_solver"].solve()
             final = float(np.sqrt(assemble((T - problem.Tobs) ** 2 * dx)
                                   / assemble(problem.Tobs ** 2 * dx)))
