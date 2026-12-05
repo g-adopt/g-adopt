@@ -295,7 +295,8 @@ def expected_term_count_box(weights):
     """The number of quadratic terms of the box objective of ``problem.py``.
 
     The temperature misfit is always on the tape. The damping and the smoothing term
-    are on the tape only when their weight is positive.
+    are on the tape only when their weight is positive. The surface velocity misfit
+    adds one term per step (``velocity_terms``, absent when there is none).
 
     Args:
         weights: ``problem.weights`` with ``alpha_d`` and ``alpha_s``.
@@ -303,7 +304,8 @@ def expected_term_count_box(weights):
     Returns:
         int
     """
-    return 1 + int(weights["alpha_d"] > 0) + int(weights["alpha_s"] > 0)
+    return (1 + int(weights["alpha_d"] > 0) + int(weights["alpha_s"] > 0)
+            + int(weights.get("velocity_terms", 0)))
 
 
 def expected_term_count_cylinder(weights, timesteps):

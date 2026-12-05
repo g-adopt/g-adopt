@@ -350,6 +350,31 @@ class InverseProblem:
         }
 
 
+def forward_steps(model, steps, velocity_terms=None):
+    """The time steps of the box forward model, on the tape when annotation is on.
+
+    The same routine runs the taped loop of ``build_problem`` and the off-tape replays
+    of the gate checks, so that both use one sequence of operations.
+
+    Args:
+        model: ``InverseProblem.forward_model``.
+        steps: iterable of step indices (``tape.timestepper(...)`` on the tape).
+        velocity_terms: a list to append ``int_top |u - uobs|^2 ds`` of each step to,
+            or None.
+    """
+    uobs, u_ref = model["uobs"], model["u_ref"]
+    for k in steps:
+        if uobs is not None:
+            uobs.assign(u_ref[k - model["initial_timestep"]])
+        model["stokes_solver"].solve()
+        model["energy_solver"].solve()
+        if velocity_terms is not None:
+            # ``split`` and not ``subfunctions``: the term must depend on the mixed
+            # state that the Stokes block writes, or the tape loses the dependency.
+            u = split(model["z"])[0]
+            velocity_terms.append(assemble(dot(u - uobs, u - uobs) * ds_t))
+
+
 def make_inner_product(Q1, name, c_d=1.0, c_s=0.0, bcs=None, c_h=None, c_v=None):
     """Build an ``InnerProduct`` on the control space.
 
@@ -423,7 +448,8 @@ def build_problem(checkpoint, window=10, alpha_d=1e-3, alpha_s=1e-3,
                   wall_treatment="free", prior_wall_bc="none",
                   initial_guess_walls=False,
                   checkpointing_schedule=None,
-                  prior_L_h=None, prior_L_v=None):
+                  prior_L_h=None, prior_L_v=None,
+                  surface="free", alpha_u=0.0):
     """Tape the forward model once and return the inverse problem.
 
     Args:
@@ -463,6 +489,16 @@ def build_problem(checkpoint, window=10, alpha_d=1e-3, alpha_s=1e-3,
             ``(1 / sigma^2) (M + L_h^2 K_x + L_v^2 K_z)`` with ``K_x`` and ``K_z`` the
             stiffness matrices of the lateral and the vertical derivative. Both
             are given together with ``prior_sigma``.
+        surface: ``"free"`` keeps free slip on the top (the tutorial). ``"imposed"``
+            imposes the stored reference velocity of each step on the top, so the
+            tangential surface velocity is data in the forward model. The twin stays
+            exact: the true state with free slip gives that velocity.
+        alpha_u: weight of the surface velocity misfit at every step, with the
+            normalisation of the cylinder test
+            (``tests/adjoint_2d_cylindrical/inverse.py``):
+            ``(norm_obs / norm_u) (alpha_u / N) sum_n int_top |u_n - uobs_n|^2 ds``,
+            ``norm_u = int_top |uobs_N|^2 ds`` of the last step. Zero leaves the term
+            off the tape. Needs free slip.
         wall_treatment: ``"free"`` keeps the bounds [0, 1] on every node.
             ``"pinned"`` gives the wall nodes equal lower and upper bounds, the
             wall values of the temperature (bottom 1, top 0). BNK puts a variable
@@ -488,6 +524,11 @@ def build_problem(checkpoint, window=10, alpha_d=1e-3, alpha_s=1e-3,
     annotation is paused before return. The reduced functional owns the tape from
     then on.
     """
+    if surface not in ("free", "imposed"):
+        raise ValueError(f"unknown surface {surface!r}")
+    if alpha_u < 0 or (alpha_u > 0 and surface == "imposed"):
+        raise ValueError(f"alpha_u must be zero with imposed velocities and not "
+                         f"negative, got {alpha_u} with surface {surface!r}")
     tape = get_working_tape()
     tape.clear_tape()
     if not annotate_tape():
@@ -496,6 +537,7 @@ def build_problem(checkpoint, window=10, alpha_d=1e-3, alpha_s=1e-3,
         tape.enable_checkpointing(checkpointing_schedule)
 
     # ---- Reference trajectory ------------------------------------------------------
+    u_ref = None
     with CheckpointFile(checkpoint, mode="r") as f:
         mesh = f.load_mesh("firedrake_default_extruded")
         mesh.cartesian = True
@@ -508,6 +550,12 @@ def build_problem(checkpoint, window=10, alpha_d=1e-3, alpha_s=1e-3,
         Tobs = f.load_function(mesh, "Temperature", idx=steps)
         Tic_true = f.load_function(mesh, "Temperature", idx=initial_timestep)
         Taverage = f.load_function(mesh, "Average_Temperature", idx=initial_timestep)
+        if surface == "imposed" or alpha_u > 0:
+            # ``Velocity`` at index k is the velocity solved from the state at the start
+            # of step k (forward.py), the velocity of step k of the loop below.
+            with stop_annotating():
+                u_ref = [f.load_function(mesh, "Velocity", idx=k)
+                         for k in range(initial_timestep, steps)]
     Tobs.rename("Observed_Temperature")
     Tic_true.rename("True_Initial_Temperature")
     Taverage.rename("Average_Temperature")
@@ -529,9 +577,12 @@ def build_problem(checkpoint, window=10, alpha_d=1e-3, alpha_s=1e-3,
     approximation = BoussinesqApproximation(Constant(1e6))
     delta_t = Constant(delta_t_value)
     Z_nullspace = create_stokes_nullspace(Z, closed=True, rotational=False)
+    uobs = None
+    if u_ref is not None:
+        uobs = Function(V, name="Observed_Velocity")
     stokes_bcs = {
         boundary.bottom: {"uy": 0},
-        boundary.top: {"uy": 0},
+        boundary.top: {"u": uobs} if surface == "imposed" else {"uy": 0},
         boundary.left: {"ux": 0},
         boundary.right: {"ux": 0},
     }
@@ -706,10 +757,13 @@ def build_problem(checkpoint, window=10, alpha_d=1e-3, alpha_s=1e-3,
                       DirichletBC(Q1, 1.0, boundary.bottom)]
 
     # ---- Forward model on the tape ------------------------------------------------
+    forward_model = {"T": T, "z": z, "stokes_solver": stokes_solver,
+                     "energy_solver": energy_solver, "uobs": uobs, "u_ref": u_ref,
+                     "initial_timestep": initial_timestep, "steps": steps}
+    velocity_terms = [] if alpha_u > 0 else None
     T.project(Tic, bcs=energy_solver.strong_bcs)
-    for _ in tape.timestepper(iter(range(initial_timestep, steps))):
-        stokes_solver.solve()
-        energy_solver.solve()
+    forward_steps(forward_model, tape.timestepper(iter(range(initial_timestep, steps))),
+                  velocity_terms)
 
     # ---- Objective -----------------------------------------------------------------
     # Each regularisation term is left off the tape when its weight is zero, so that
@@ -722,6 +776,17 @@ def build_problem(checkpoint, window=10, alpha_d=1e-3, alpha_s=1e-3,
     if alpha_s > 0:
         smoothing = assemble(dot(grad(T0 - Taverage), grad(T0 - Taverage)) * _dx)
         objective = objective + c_s * smoothing
+    velocity_weight = 0.0
+    if alpha_u > 0:
+        with stop_annotating():
+            norm_u = float(assemble(dot(u_ref[-1], u_ref[-1]) * ds_t))
+        velocity_weight = alpha_u / window * float(norm_obs) / norm_u
+        u_misfit = velocity_terms[0]
+        for term in velocity_terms[1:]:
+            u_misfit = u_misfit + term
+        objective = objective + velocity_weight * u_misfit
+    forward_model["velocity_weight"] = velocity_weight
+    forward_model["taped_J"] = float(objective)
 
     # One garbage collection per Hessian-vector product.
     #
@@ -785,6 +850,9 @@ def build_problem(checkpoint, window=10, alpha_d=1e-3, alpha_s=1e-3,
     if anisotropic:
         weights.update(metric_c_h=m_c_h, metric_c_v=m_c_v, prior_L_h=prior_L_h,
                        prior_L_v=prior_L_v)
+    if surface != "free" or alpha_u > 0:
+        weights.update(surface=surface, alpha_u=alpha_u, c_u=velocity_weight,
+                       velocity_terms=window if alpha_u > 0 else 0)
 
     return InverseProblem(
         reduced_functional=reduced_functional,
@@ -813,4 +881,6 @@ def build_problem(checkpoint, window=10, alpha_d=1e-3, alpha_s=1e-3,
                        "wall_nodes_top": int(len(wall_nodes["top"]))},
         wall_value_bcs=wall_value_bcs,
         taped_functional=reduced_functional,
+        velocity_weight=float(velocity_weight),
+        forward_model=forward_model,
     )

@@ -81,6 +81,13 @@ def parse_args(argv=None):
                              "L_v^2 (d_z u, d_z v), over sigma^2")
     parser.add_argument("--prior-L-v", type=float, default=None,
                         help="vertical length of an anisotropic metric; see --prior-L-h")
+    parser.add_argument("--surface", default="free", choices=("free", "imposed"),
+                        help="'imposed' imposes the stored reference velocity of each "
+                             "step on the top boundary; 'free' keeps free slip (default)")
+    parser.add_argument("--alpha-u", type=float, default=0.0,
+                        help="weight of the surface velocity misfit at every step, with "
+                             "the normalisation of the cylinder test; 0 leaves it out "
+                             "(default); needs --surface free")
     parser.add_argument("--wall-treatment", default="free", choices=("free", "pinned"),
                         help="'pinned' gives the top and bottom wall nodes equal "
                              "lower and upper bounds at the wall values (bottom 1, "
@@ -347,6 +354,7 @@ def main(argv=None):
         wall_treatment=args.wall_treatment, prior_wall_bc=args.prior_wall_bc,
         initial_guess_walls=args.initial_guess_walls,
         prior_L_h=args.prior_L_h, prior_L_v=args.prior_L_v,
+        surface=args.surface, alpha_u=args.alpha_u,
     )
     log(f"Problem built: window {problem.window} steps, control dofs "
         f"{problem.Tic.function_space().dim()}, inner product {problem.inner_product.name}, "
@@ -379,6 +387,10 @@ def main(argv=None):
         "bnk_shift": args.bnk_shift,
         "prior": prior_record(problem, args.riesz),
     }
+    if args.surface != "free" or args.alpha_u > 0:
+        # Only the new forward models carry these, so older records stay as they were.
+        record["surface"] = args.surface
+        record["alpha_u"] = args.alpha_u
     if not args.optimiser.startswith("rol"):
         # The product of the Krylov solve and its tolerance, for the TAO types; the
         # choice of --hessian under ``hessian_choice``.
