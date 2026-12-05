@@ -151,9 +151,10 @@ def check_records(base, arms, beta_json=None, tiny=False):
     return out
 
 
-# W2b tolerances by row. The taped T-run term acts on a projection solved by CG to
-# 1e-8, the wrapper on m exactly; a long Krylov solve and the line search magnify that
-# difference (row 2 follows a 21-product solve: J 1.0e-5, E 1.2e-6 in gate 186106914).
+# W2b tolerances by row. The two objectives agree to round-off; in row 2 a 21-product
+# CG solve that has lost orthogonality (repeated Ritz values 1.296e5 and 4368) grows the
+# round-off of 1e-16 to 1e-5 in the step, and the line search passes it to J (gate
+# 186106914: J 1.0e-5, E 1.2e-6; REVIEW-IMPL.md round 4).
 W2B_TOLERANCES = (1e-8, 1e-6, 1e-4)
 
 
@@ -496,8 +497,9 @@ def t_run(state, t_record, window=80):
                          "H": H.dat.data_ro[free].copy(), "GN": GN.dat.data_ro[free].copy()}
     import numpy as np
     a, b = values["taped"], values["wrapper"]
-    # The taped term acts on T0, a projection solved by CG to ksp_rtol 1e-8; the wrapper
-    # acts on m exactly. A wrong factor, sign or prior mean still shows at 1e-6.
+    # The taped term acts on T0 = project(Tic), the wrapper on m; the two agree to
+    # round-off here (gate 186106914: 1e-15). The thresholds are looser than that, and a
+    # wrong factor, sign or prior mean still shows at 1e-6.
     ok = _say(pr.relative_difference(b["J"], a["J"]) < 1e-8, "W2 J",
               pr.relative_difference(b["J"], a["J"]), 1e-8)
     for key in ("g", "H", "GN"):
