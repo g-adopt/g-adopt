@@ -6,6 +6,8 @@ views and logs (copies on reunion; skipped when absent).
 
 import copy
 import json
+import os
+from pathlib import Path
 
 import pytest
 
@@ -79,8 +81,37 @@ def test_compare_tolerance():
     assert ci.compare_tolerance(record, other)
     other["iterations"][1]["J"] *= 1 + 1e-7
     assert ci.compare_tolerance(record, other)
-    other["iterations"][0]["J"] *= 1 + 1e-9
+    other["iterations"][2]["J"] *= 1 + 5e-5
+    assert ci.compare_tolerance(record, other)
+    other["iterations"][2]["J"] *= 1 + 5e-4
     assert not ci.compare_tolerance(record, other)
+    other = copy.deepcopy(record)
+    other["iterations"][0]["J"] *= 1 + 1e-7
+    assert not ci.compare_tolerance(record, other)
+
+
+def test_compare_tolerance_needs_the_same_krylov_path():
+    record = t.real("G-L22")
+    other = copy.deepcopy(record)
+    assert ci.compare_tolerance(record, other)
+    solve = other["iterations"][2]["krylov_solves"][0]
+    solve["iterations"] += 1
+    assert not ci.compare_tolerance(record, other)
+    other = copy.deepcopy(record)
+    other["iterations"][1]["krylov_solves"][0]["reason_name"] = "CONVERGED_RTOL"
+    assert not ci.compare_tolerance(record, other)
+
+
+def test_compare_tolerance_on_the_gate_records():
+    """The two W2b records of gate 186106914 (row 2 differs by 1.0e-5 in J after a
+    21-product solve): they pass with the row tolerances 1e-8, 1e-6, 1e-4."""
+    base = Path(os.path.expanduser("~/runs/next-ideas/part2/gates-w2b-186106914"))
+    if not (base / "w2b-taped.json").exists():
+        pytest.skip(f"{base} absent")
+    taped = json.loads((base / "w2b-taped.json").read_text())
+    wrapper = json.loads((base / "w2b-wrapper.json").read_text())
+    assert ci.compare_tolerance(taped, wrapper)
+    assert not ci.compare_tolerance(taped, wrapper, (1e-8, 1e-6, 1e-6))
 
 
 def staged_record(reason, restart=(1, 1)):

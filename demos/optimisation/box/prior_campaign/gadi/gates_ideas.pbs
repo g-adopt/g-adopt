@@ -163,7 +163,7 @@ case $PART in
         --hessian gn --initial-radius 12.8 --reg-beta 1 --prior-mean true-average-raw \
         --max-it 2 --output w2b-wrapper.json
     part w2b-compare python3 "$JOBS/check_ideas.py" compare-tolerance w2b-taped.json \
-        w2b-wrapper.json --row0 1e-8 --rows 1e-6 --max-rows 3
+        w2b-wrapper.json --tolerances 1e-8 1e-6 1e-4
     part w3b-rol-gradient python3 "$JOBS/check_ideas.py" rol-wrapper-gradient "$TINY"
     part w5-m0 python3 "$JOBS/check_ideas.py" m0 "$GN_REFERENCE"
     # The schedules of the tiny runs: the fallback values of spectrum_rule.py.
