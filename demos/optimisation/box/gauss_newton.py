@@ -716,6 +716,13 @@ class GaussNewtonHessianMat:
             check).
         switch_it: see above.
         switch_gtol: see above; zero turns the gradient test off.
+        extra_action: a callable ``v -> Cofunction or None`` added to every
+            Gauss-Newton product: the Hessian of a term outside the tape
+            (``regularised.RegularisedFunctional.prior_action``). None adds nothing.
+        replay: the callable that replays the tape at a Hessian update in mode
+            ``"gn"``; None uses the operator's reduced functional. With a term outside
+            the tape it must be the wrapper, which carries the recorder's callbacks,
+            so that the replay counts as a forward run.
 
     Attributes:
         mode: ``"gn"`` or ``"full"``, the product of the next Krylov solve.
@@ -724,7 +731,8 @@ class GaussNewtonHessianMat:
             zero shift that every Gauss-Newton run must use it stays zero.
     """
 
-    def __init__(self, hessian_mat, operator, choice="gn", switch_it=5, switch_gtol=0.0):
+    def __init__(self, hessian_mat, operator, choice="gn", switch_it=5, switch_gtol=0.0,
+                 extra_action=None, replay=None):
         if choice not in HESSIAN_CHOICES:
             raise ValueError(f"choice must be one of {HESSIAN_CHOICES}, got {choice!r}")
         self.hessian_mat = hessian_mat
@@ -734,6 +742,8 @@ class GaussNewtonHessianMat:
         self.switch_it = int(switch_it)
         self.switch_gtol = float(switch_gtol)
         self.mode = "full" if choice == "full" else "gn"
+        self.extra_action = extra_action
+        self.replay = replay if replay is not None else operator.rf
         self.switches = []
         self.gnorm0 = None
         self._shift = 0.0
@@ -823,7 +833,7 @@ class GaussNewtonHessianMat:
             self.adjoint_current = True
         else:
             self.interface.from_petsc(x, (self._m,))
-            self.operator.rf(self._m)
+            self.replay(self._m)
             self.operator.check_linear_combination()
         self.updates[self.mode] += 1
         self._shift = 0.0
@@ -841,6 +851,10 @@ class GaussNewtonHessianMat:
         else:
             self.interface.from_petsc(x, (self._v,))
             out = self.operator.action(self._v)
+            if self.extra_action is not None:
+                extra = self.extra_action(self._v)
+                if extra is not None:
+                    out.dat.data[:] += extra.dat.data_ro
             self.interface.to_petsc(y, (out,))
         if self._shift != 0.0:
             y.axpy(self._shift, x)
@@ -875,10 +889,16 @@ def build_gauss_newton_hessian(tao, problem, recorder=None, choice="gn", switch_
         because a petsc4py TAO object cannot carry Python attributes.
     """
     hessian_mat, pmat = tao.getHessian()[:2]
-    operator = GaussNewtonOperator(problem.reduced_functional,
-                                   expected_count=expected_count, recorder=recorder)
-    context = GaussNewtonHessianMat(hessian_mat, operator, choice=choice,
-                                    switch_it=switch_it, switch_gtol=switch_gtol)
+    # The term search needs the taped functional. A term outside the tape (part 2 of
+    # the second box study) enters through extra_action, and the replay goes through
+    # the wrapper, which carries the recorder's callbacks.
+    regulariser = getattr(problem, "regulariser", None)
+    taped = getattr(problem, "taped_functional", None) or problem.reduced_functional
+    operator = GaussNewtonOperator(taped, expected_count=expected_count, recorder=recorder)
+    context = GaussNewtonHessianMat(
+        hessian_mat, operator, choice=choice, switch_it=switch_it, switch_gtol=switch_gtol,
+        extra_action=None if regulariser is None else regulariser.prior_action,
+        replay=None if regulariser is None else problem.reduced_functional)
     mat = context.create_mat()
     tao.setHessian(context.update, H=mat, P=pmat)
     return mat, context

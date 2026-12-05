@@ -174,6 +174,7 @@ class Recorder:
         iteration_offset: added to the iteration number of the optimiser, so that the
             rows of a continuation keep one increasing count over its stages.
         final_control: a copy of the last accepted control, set by the runners.
+        stage_reason: why ``stage_rule.StageMonitor`` ended the current stage, or None.
     """
 
     problem: object
@@ -202,6 +203,7 @@ class Recorder:
     row_extra: dict = field(default_factory=dict)
     iteration_offset: int = 0
     final_control: object = None
+    stage_reason: object = None
 
     def attach(self):
         """Install the callbacks on the reduced functional.
@@ -643,7 +645,8 @@ def rol_parameters(variant, max_it, initial_radius=1e-2, secant_storage=10,
 
 
 def run_rol(problem, variant, max_it=20, output=None, metadata=None,
-            gradient_rtol=0.0, work_budget=0.0, hessian_shift=0.0, **kwargs):
+            gradient_rtol=0.0, work_budget=0.0, hessian_shift=0.0, recorder=None,
+            stage_monitor=None, view_suffix=None, **kwargs):
     """Run one ROL Lin-More variant on the problem.
 
     This mirrors ``gadopt.inverse.LinMoreOptimiser`` without the ROL checkpointing,
@@ -662,14 +665,21 @@ def run_rol(problem, variant, max_it=20, output=None, metadata=None,
             value at the first iteration. Zero runs to the iteration limit. ROL's
             own ``Gradient Tolerance`` is an absolute number, and the starting norm
             is not known before the run, so the test is applied here instead.
+        recorder: a ``Recorder`` already attached (a stage of a continuation), or
+            None to make one.
+        stage_monitor: a ``stage_rule.StageMonitor`` whose test ends the run as the
+            end of a stage (``recorder.stage_reason``), or None.
+        view_suffix: unused by ROL; accepted so that both runners take one set of
+            arguments.
         **kwargs: forwarded to ``rol_parameters``.
 
     Returns:
-        Recorder
+        Recorder, with ``final_control`` the last iterate.
     """
-    recorder = Recorder(problem, output=output, metadata=metadata or {},
-                        work_budget=work_budget)
-    recorder.attach()
+    if recorder is None:
+        recorder = Recorder(problem, output=output, metadata=metadata or {},
+                            work_budget=work_budget)
+        recorder.attach()
 
     params = rol_parameters(variant, max_it, **kwargs)
     rol_params = ROL.ParameterList(params, "Parameters")
@@ -726,13 +736,21 @@ def run_rol(problem, variant, max_it=20, output=None, metadata=None,
                     f"work budget of {recorder.work_budget:.0f} forward-equivalents "
                     f"spent")
                 return False
+            if stage_monitor is not None:
+                reason = stage_monitor.check(inner_self.iteration - 1, gnorm,
+                                             recorder.work())
+                if reason is not None:
+                    recorder.stage_reason = reason
+                    return False
             return super().check(status)
 
     algorithm.setStatusTest(StatusTest(rol_params), False)
 
     with stop_annotating():
         algorithm.run(solver.rolvector, solver.rolobjective, solver.bounds)
-    if not recorder.stop_reason:
+    recorder.final_control = Function(problem.Tic.function_space()).assign(
+        solver.rolvector.dat[0])
+    if not recorder.stop_reason and not recorder.stage_reason:
         # ROL's own status test ended the run (its iteration limit or its own
         # tolerances). A complete run always carries a stop reason, so that a record
         # without one is known to be cut by a wall limit or a crash.
@@ -963,7 +981,8 @@ def run_tao(problem, variant, max_it=20, initial_radius=1e-2, extra_options=None
             riesz_initial_hessian=True, output=None, metadata=None,
             gradient_rtol=0.0, work_budget=0.0, bnk_shift="identity",
             hessian="full", gn_switch_it=5, gn_switch_gtol=0.0, krylov_rtol=1e-2,
-            krylov_ew=False, tr_norm="nodal", gn_expected_terms=None):
+            krylov_ew=False, tr_norm="nodal", gn_expected_terms=None, recorder=None,
+            stage_monitor=None, view_suffix=None):
     """Run one TAO variant on the problem.
 
     Args:
@@ -999,18 +1018,26 @@ def run_tao(problem, variant, max_it=20, initial_radius=1e-2, extra_options=None
         tr_norm: the norm of the trust radius, see ``tao_parameters``.
         gn_expected_terms: the number of quadratic terms of the objective, which the
             Gauss-Newton operator checks at construction; None skips that check.
+        recorder: a ``Recorder`` already attached (a stage of a continuation), or
+            None to make one.
+        stage_monitor: a ``stage_rule.StageMonitor``; when its test fires, the monitor
+            stops TAO as the budget does, and ``recorder.stage_reason`` holds why.
+        view_suffix: inserted into the name of the ``-tao_view`` file, so that the
+            stages of a continuation keep one file each.
 
     Returns:
-        Recorder
+        Recorder, with ``final_control`` the last accepted iterate.
     """
     if bnk_shift not in ("identity", "metric"):
         raise ValueError(f"bnk_shift must be 'identity' or 'metric', got {bnk_shift!r}")
     if bnk_shift == "metric" and not variant.endswith("-riesz"):
         raise ValueError("bnk_shift='metric' needs a -riesz variant, whose "
                          "preconditioning matrix carries the metric")
-    recorder = Recorder(problem, output=output, metadata=metadata or {},
-                        work_budget=work_budget)
-    recorder.attach()
+    if recorder is None:
+        recorder = Recorder(problem, output=output, metadata=metadata or {},
+                            work_budget=work_budget)
+        recorder.attach()
+    recorder.budget_hit = False
 
     params = tao_parameters(variant, max_it, initial_radius, extra_options,
                             gradient_rtol=gradient_rtol, krylov_rtol=krylov_rtol,
@@ -1136,6 +1163,11 @@ def run_tao(problem, variant, max_it=20, initial_radius=1e-2, extra_options=None
                 f"work budget of {recorder.work_budget:.0f} forward-equivalents spent")
             recorder.budget_hit = True
             raise WorkBudgetReached(recorder.stop_reason)
+        if stage_monitor is not None:
+            reason = stage_monitor.check(its, float(gnorm), recorder.work())
+            if reason is not None:
+                recorder.stage_reason = reason
+                raise WorkBudgetReached(reason)
 
     tao.setMonitor(monitor)
 
@@ -1148,20 +1180,26 @@ def run_tao(problem, variant, max_it=20, initial_radius=1e-2, extra_options=None
             log(f"TAO stopped: {e}")
         except PETSc.Error:
             # petsc4py reports a Python exception from a callback as error code 101.
-            # The flag says whether that exception was the budget stop.
-            if not recorder.budget_hit:
+            # The flags say whether that exception was the budget or the stage stop.
+            if not (recorder.budget_hit or recorder.stage_reason):
                 raise
-            log(f"TAO stopped: {recorder.stop_reason}")
+            log(f"TAO stopped: {recorder.stop_reason or recorder.stage_reason}")
         except TAOConvergenceError as e:
             # Hitting the iteration limit counts as divergence for TAO, and pyadjoint
             # raises on any non-positive reason. The history up to there is the result.
             log(f"TAO stopped: {e}")
-    if not recorder.budget_hit:
+    final = Function(problem.Tic.function_space())
+    PETScVecInterface((problem.control.control,)).from_petsc(tao.getSolution(), (final,))
+    recorder.final_control = final
+    if not recorder.budget_hit and not recorder.stage_reason:
         recorder.stop_reason = f"TAO converged reason {tao.getConvergedReason()}"
     # The output of ``-tao_view``, taken after the solve. It holds the counts of the
     # step types and of the Krylov termination reasons. It does not show the
     # Newton shift; each Krylov solve record holds that as ``hessian_shift``.
-    view_path = None if output is None else f"{os.path.splitext(str(output))[0]}.tao_view.txt"
+    stem = None if output is None else os.path.splitext(str(output))[0]
+    if stem is not None and view_suffix:
+        stem = f"{stem}.{view_suffix}"
+    view_path = None if stem is None else f"{stem}.tao_view.txt"
     try:
         recorder.final_diagnostics["tao_view"] = tao_view_text(tao, view_path)
     except Exception as error:  # noqa: BLE001 -- the view must never fail a run
@@ -1173,12 +1211,14 @@ def run_tao(problem, variant, max_it=20, initial_radius=1e-2, extra_options=None
             diagnostic_errors.append(
                 f"Gauss-Newton: sum_k w_k f_k differs from J by {worst:.3e} (relative) "
                 f"at a Hessian update, above {LINEAR_DEFECT_TOLERANCE:g}")
-    recorder.final_diagnostics["recording_errors"] = (
+    # Extended, not replaced: the stages of a continuation share one recorder.
+    recorder.final_diagnostics.setdefault("recording_errors", []).extend(
         diagnostic_errors + (krylov.errors if krylov is not None else []))
     if krylov is not None and krylov.solves:
         # Solves after the last monitor call, which can only happen when TAO stops
         # inside an iteration. They are kept, so that no solve is lost.
-        recorder.final_diagnostics["krylov_solves_unassigned"] = krylov.pop_solves()
+        recorder.final_diagnostics.setdefault("krylov_solves_unassigned", []).extend(
+            krylov.pop_solves())
     # Both references were only kept alive for the solve; a petsc4py TAO cannot hold
     # Python attributes, so the Python side has to own them until here.
     del j0_refs, pmat, pmat_context, shifted_mat, shifted_context, gn_mat, gn_context

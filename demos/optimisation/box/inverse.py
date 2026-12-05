@@ -81,6 +81,24 @@ def parse_args(argv=None):
                              "L_v^2 (d_z u, d_z v), over sigma^2")
     parser.add_argument("--prior-L-v", type=float, default=None,
                         help="vertical length of an anisotropic metric; see --prior-L-h")
+    parser.add_argument("--reg-beta", type=float, default=None,
+                        help="add beta/2 a(m - m0, m - m0) to J, off the tape, with a "
+                             "the metric of the control (or of --reg-L); needs pinned "
+                             "walls, --riesz regularisation and --prior-sigma")
+    parser.add_argument("--reg-L", type=float, default=None,
+                        help="length of the term's own metric (2/sigma^2)(M + L^2 K); "
+                             "default: the metric of the control")
+    parser.add_argument("--prior-mean", default="true-average",
+                        choices=("true-average", "observed-average", "true-average-raw"),
+                        help="m0 of the term: the stored layer average at the window "
+                             "start with the wall values (default), the layer average "
+                             "of the observed temperature with the wall values, or the "
+                             "stored average without the wall values (the T runs)")
+    parser.add_argument("--continuation", default=None, metavar="BETA_JSON",
+                        help="run in stages: the schedule --schedule of this beta.json "
+                             "(spectrum_rule.py), then beta = 0 to the budget")
+    parser.add_argument("--schedule", default=None,
+                        help="the name of the schedule in --continuation")
     parser.add_argument("--surface", default="free", choices=("free", "imposed"),
                         help="'imposed' imposes the stored reference velocity of each "
                              "step on the top boundary; 'free' keeps free slip (default)")
@@ -340,6 +358,15 @@ def main(argv=None):
     # The options of the Hessian product are checked before the tape is built, so
     # that a wrong combination fails in seconds and not after the taping.
     gn_settings = gauss_newton_settings(args)
+    schedule = None
+    if args.continuation:
+        if args.reg_beta is not None or not args.schedule:
+            raise SystemExit("--continuation needs --schedule and excludes --reg-beta")
+        from continuation import load_schedule
+        schedule = load_schedule(args.continuation, args.schedule)
+    regularised = args.reg_beta is not None or schedule is not None
+    if regularised and args.prior_sigma is None:
+        raise SystemExit("a term in J needs --prior-sigma")
     if args.optimiser.startswith("rol") and (args.hessian != "full" or args.krylov_ew
                                              or args.krylov_rtol is not None):
         raise SystemExit("--hessian, --krylov-ew and --krylov-rtol apply to the TAO "
@@ -355,6 +382,10 @@ def main(argv=None):
         initial_guess_walls=args.initial_guess_walls,
         prior_L_h=args.prior_L_h, prior_L_v=args.prior_L_v,
         surface=args.surface, alpha_u=args.alpha_u,
+        regularised=regularised,
+        reg_beta=args.reg_beta if args.reg_beta is not None else (
+            schedule[0]["beta"] if schedule else 0.0),
+        prior_mean=args.prior_mean, reg_L=args.reg_L,
     )
     log(f"Problem built: window {problem.window} steps, control dofs "
         f"{problem.Tic.function_space().dim()}, inner product {problem.inner_product.name}, "
@@ -391,6 +422,16 @@ def main(argv=None):
         # Only the new forward models carry these, so older records stay as they were.
         record["surface"] = args.surface
         record["alpha_u"] = args.alpha_u
+    if regularised:
+        record["reg_beta"] = args.reg_beta
+        record["reg_L"] = args.reg_L
+        record["prior_mean"] = args.prior_mean
+        record["schedule"] = schedule
+        record["schedule_name"] = args.schedule
+        record["prior"]["m0"] = args.prior_mean
+        from firedrake import assemble, dx
+        record["prior"]["m0_norm"] = float(
+            assemble(problem.regulariser.m0 ** 2 * dx) ** 0.5)
     if not args.optimiser.startswith("rol"):
         # The product of the Krylov solve and its tolerance, for the TAO types; the
         # choice of --hessian under ``hessian_choice``.
@@ -413,7 +454,11 @@ def main(argv=None):
         kwargs.update(gn_settings)
         kwargs["gn_expected_terms"] = expected_term_count_box(problem.weights)
 
-    recorder = run(problem, args.optimiser, **kwargs)
+    if schedule is not None:
+        from continuation import run_continuation
+        recorder = run_continuation(problem, args.optimiser, schedule, **kwargs)
+    else:
+        recorder = run(problem, args.optimiser, **kwargs)
 
     # Final dump: the same record plus the measures that only exist at the end.
     record["final_control_error"] = float(problem.control_error())

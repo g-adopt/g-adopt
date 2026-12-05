@@ -449,7 +449,9 @@ def build_problem(checkpoint, window=10, alpha_d=1e-3, alpha_s=1e-3,
                   initial_guess_walls=False,
                   checkpointing_schedule=None,
                   prior_L_h=None, prior_L_v=None,
-                  surface="free", alpha_u=0.0):
+                  surface="free", alpha_u=0.0,
+                  regularised=False, reg_beta=0.0, prior_mean="true-average",
+                  reg_L=None):
     """Tape the forward model once and return the inverse problem.
 
     Args:
@@ -499,6 +501,17 @@ def build_problem(checkpoint, window=10, alpha_d=1e-3, alpha_s=1e-3,
             ``(norm_obs / norm_u) (alpha_u / N) sum_n int_top |u_n - uobs_n|^2 ds``,
             ``norm_u = int_top |uobs_N|^2 ds`` of the last step. Zero leaves the term
             off the tape. Needs free slip.
+        regularised: wrap the taped misfit in ``regularised.RegularisedFunctional``,
+            which adds ``beta/2 a(m - m0, m - m0)`` off the tape (part 2 of the second
+            box study). ``reduced_functional`` is then the wrapper, and
+            ``taped_functional`` the taped misfit. Needs pinned walls, the
+            ``regularisation`` inner product with ``prior_sigma`` and no damping or
+            smoothing term on the tape.
+        reg_beta: the first weight of the term.
+        prior_mean: ``m0`` of the term, a kind of ``InverseProblem.prior_mean``.
+        reg_L: the length of the term's own metric ``(2/sigma^2)(M + reg_L^2 K)``;
+            None takes the metric of the control, so that the term and the Riesz map
+            share one A (DECISIONS item 32).
         wall_treatment: ``"free"`` keeps the bounds [0, 1] on every node.
             ``"pinned"`` gives the wall nodes equal lower and upper bounds, the
             wall values of the temperature (bottom 1, top 0). BNK puts a variable
@@ -524,6 +537,15 @@ def build_problem(checkpoint, window=10, alpha_d=1e-3, alpha_s=1e-3,
     annotation is paused before return. The reduced functional owns the tape from
     then on.
     """
+    if regularised:
+        if wall_treatment != "pinned" or inner_product != "regularisation":
+            raise ValueError("a regularisation term needs pinned walls and the "
+                             "'regularisation' inner product")
+        if alpha_d > 0 or alpha_s > 0:
+            raise ValueError("a regularisation term off the tape excludes the taped "
+                             "damping and smoothing terms")
+        if prior_sigma is None:
+            raise ValueError("a regularisation term needs prior_sigma")
     if surface not in ("free", "imposed"):
         raise ValueError(f"unknown surface {surface!r}")
     if alpha_u < 0 or (alpha_u > 0 and surface == "imposed"):
@@ -818,8 +840,12 @@ def build_problem(checkpoint, window=10, alpha_d=1e-3, alpha_s=1e-3,
         """Collect garbage at the end of one Hessian-vector product."""
         gc.collect()
 
-    reduced_functional = ReducedFunctional(objective, control,
-                                           hessian_cb_post=collect_after_hessian)
+    if regularised:
+        # The collection moves to the wrapper's hessian_cb_post (regularised.py).
+        reduced_functional = ReducedFunctional(objective, control)
+    else:
+        reduced_functional = ReducedFunctional(objective, control,
+                                               hessian_cb_post=collect_after_hessian)
 
     # From here on the tape is only replayed. Every optimiser must run under
     # ``stop_annotating``; this pause is the guard for anything between.
@@ -854,7 +880,7 @@ def build_problem(checkpoint, window=10, alpha_d=1e-3, alpha_s=1e-3,
         weights.update(surface=surface, alpha_u=alpha_u, c_u=velocity_weight,
                        velocity_terms=window if alpha_u > 0 else 0)
 
-    return InverseProblem(
+    problem = InverseProblem(
         reduced_functional=reduced_functional,
         control=control,
         Tic=Tic,
@@ -884,3 +910,19 @@ def build_problem(checkpoint, window=10, alpha_d=1e-3, alpha_s=1e-3,
         velocity_weight=float(velocity_weight),
         forward_model=forward_model,
     )
+    if regularised:
+        from regularised import RegularisedFunctional, metric_form
+        if reg_L is None:
+            def form_source():
+                return problem.inner_product.form
+        else:
+            fixed = metric_form(2.0 / prior_sigma ** 2, 2.0 * reg_L ** 2 / prior_sigma ** 2)
+
+            def form_source():
+                return fixed
+        wrapper = RegularisedFunctional(reduced_functional, form_source,
+                                        problem.prior_mean(prior_mean), beta=reg_beta)
+        problem.regulariser = wrapper
+        problem.reduced_functional = wrapper
+        problem.weights.update(reg_beta=float(reg_beta), prior_mean=prior_mean, reg_L=reg_L)
+    return problem
