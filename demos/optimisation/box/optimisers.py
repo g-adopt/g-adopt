@@ -51,6 +51,8 @@ form, for example ``{"tao_bnk_ksp_max_it": 20, "tao_ksp_ew": None}``.
 
 import json
 import os
+import resource
+import sys
 import time
 from dataclasses import dataclass, field
 
@@ -101,6 +103,17 @@ TAO_KRYLOV_TYPES = ("bnls", "bntr", "bntl", "bqnkls", "bqnktr", "bqnktl")
 # ---------------------------------------------------------------------------------
 # Recording
 # ---------------------------------------------------------------------------------
+
+def peak_rss_kb():
+    """Peak resident memory of this process in kB, from ``getrusage``.
+
+    The job scripts cannot read it: on Gadi ``python3`` is a launcher script that starts
+    the container as a child process, so the process the job knows is not the solver.
+    """
+    rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    # ru_maxrss is in bytes on macOS and in kB on Linux.
+    return int(rss // 1024) if sys.platform == "darwin" else int(rss)
+
 
 @dataclass
 class Recorder:
@@ -155,6 +168,12 @@ class Recorder:
             unprojected gradient private.
         final_diagnostics: entries that exist only at the end of a run, such as the
             text of ``-tao_view``. They go into every dump at the top level.
+        row_extra: entries added to every gradient and iteration row, set by the
+            continuation driver for each stage (``stage``, ``beta``, ``prior_L``).
+            Empty for a single run, which keeps its rows unchanged.
+        iteration_offset: added to the iteration number of the optimiser, so that the
+            rows of a continuation keep one increasing count over its stages.
+        final_control: a copy of the last accepted control, set by the runners.
     """
 
     problem: object
@@ -180,6 +199,9 @@ class Recorder:
     _call_start: dict = field(default_factory=dict)
     last_dual_gradient: object = None
     final_diagnostics: dict = field(default_factory=dict)
+    row_extra: dict = field(default_factory=dict)
+    iteration_offset: int = 0
+    final_control: object = None
 
     def attach(self):
         """Install the callbacks on the reduced functional.
@@ -335,13 +357,18 @@ class Recorder:
         # sum.
         row["misfit_term"] = row["final_misfit"]
         row["prior_term"] = self.problem.prior_term(m)
+        if getattr(self.problem, "velocity_weight", 0.0):
+            # The rest of J: the surface-velocity misfit of the fitted-velocity model.
+            row["velocity_misfit"] = row["J"] - row["misfit_term"] - row["prior_term"]
+        row.update(self.row_extra)
         self.gradients.append(row)
         self._chain("derivative_cb_post", J, dJ, values)
         return dJ
 
     def mark_iteration(self, k, **extra):
         """Record one optimiser iteration. Called by the optimiser's monitor."""
-        row = {"iteration": int(k), "forward": self.forward, "adjoint": self.adjoint,
+        row = {"iteration": int(k) + self.iteration_offset, "forward": self.forward,
+               "adjoint": self.adjoint,
                "hessian": self.hessian, "gn_hessian": self.gn_hessian,
                "cost": self.forward + self.adjoint,
                "work": self.work(),
@@ -355,8 +382,13 @@ class Recorder:
                                     "relative_final_misfit", "misfit_term",
                                     "prior_term", "initial_misfit_bottom",
                                     "initial_misfit_top", "initial_misfit_interior",
-                                    "wall_max_dev_bottom", "wall_max_dev_top")
+                                    "wall_max_dev_bottom", "wall_max_dev_top",
+                                    "velocity_misfit")
                         if key in self.gradients[-1]})
+        if self.row_extra:
+            row.update(self.row_extra)
+            row["stage_iteration"] = int(k)
+        row["peak_rss_kb"] = peak_rss_kb()
         row.update(extra)
         self.iterations.append(row)
         self.write()
@@ -431,6 +463,7 @@ class Recorder:
             "work": self.work(),
             "work_budget": self.work_budget,
             "stop_reason": self.stop_reason,
+            "peak_rss_kb": peak_rss_kb(),
             "gradients": self.gradients,
             "iterations": self.iterations,
             **self.final_diagnostics,

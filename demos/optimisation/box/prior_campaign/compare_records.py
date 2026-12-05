@@ -51,8 +51,9 @@ DEFAULT_FIELDS = ("J", "initial_misfit", "gradient_norm", "forward", "adjoint", 
 
 # Fields that measure wall time, or are computed from it. They differ between any two
 # runs and say nothing about the path of the optimiser. ``work`` prices a
-# Hessian-vector product at its measured cost, so it belongs here too.
-TIMING_FIELDS = {"time", "work", "wall_time"}
+# Hessian-vector product at its measured cost, so it belongs here too. The peak memory
+# of the process depends on the node and the allocator, not on the path.
+TIMING_FIELDS = {"time", "work", "wall_time", "peak_rss_kb"}
 
 
 def parse_args(argv=None):

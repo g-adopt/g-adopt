@@ -20,6 +20,7 @@ the tape.
 """
 
 import argparse
+import os
 import sys
 from pathlib import Path
 
@@ -182,7 +183,9 @@ def provenance():
             return None
 
     return {
-        "commit": git_head(here),
+        # A Gadi code copy is a ``git archive`` without a repository; its job passes
+        # the commit of CODE_STATE in CODE_COMMIT.
+        "commit": os.environ.get("CODE_COMMIT") or git_head(here),
         "demo_files": demo_files,
         "firedrake": str(firedrake_path),
         "firedrake_commit": git_head(firedrake_path),
