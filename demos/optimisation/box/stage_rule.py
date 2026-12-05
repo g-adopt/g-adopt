@@ -7,18 +7,22 @@ review of the plan (findings 2 and 8, required changes R8 and R9) and DECISIONS 
 
 A regularised stage ends at the first of:
 
-1. the work of the whole run reached ``W0`` (400): the stage at beta = 0 starts, so
-   at least half of the budget goes to the problem the twin is about;
+1. the work of the whole run plus the cost of its last iteration reaches ``W0`` (400):
+   the next iteration is predicted to pass W0, so the stage at beta = 0 starts, and
+   about half of the budget goes to the problem the twin is about;
 2. the stage made ``STAGE_ITERATIONS`` optimiser iterations (TAO 3, ROL 25);
 3. the convergence measure of the optimiser fell to ``STAGE_RTOL`` (0.1) of its value
    at the start of the stage (TAO: the Fischer-Burmeister norm; ROL: its projected
    gradient norm);
 4. the stage spent ``STAGE_WORK`` (150) work units.
 
-A regularised stage that would start at or after ``W0`` is skipped. The stage at
-beta = 0 has none of these limits; the work budget and the gradient test of the run
-end it. Each test runs at the end of an optimiser iteration, so a stage can pass a
-limit by the cost of one iteration.
+A regularised stage is skipped when the work at its start plus the cost of the last
+iteration of the run reaches ``W0`` (the same prediction). The prediction is not a
+bound: an iteration can cost more than the one before (G-L22: 69 work units, then 196),
+so the stage at beta = 0 can start after W0; the result prints where it started. The
+stage at beta = 0 has none of these limits; the work budget and the gradient test of
+the run end it. Each test runs at the end of an optimiser iteration, so a stage can pass
+the other limits by the cost of one iteration.
 
 ``simulate`` applies the same tests to the rows of a finished run, as if a stage had
 restarted its counts at the row where the previous one ended. It is the check of the
@@ -50,10 +54,15 @@ class StageMonitor:
         kind: ``"tao"`` or ``"rol"``.
         start_work: the work of the run when the stage starts.
         w0, stage_work, rtol, iterations: the limits; the defaults are the module values.
+        last_cost: the work of the last iteration of the run before this stage, the
+            start of the prediction.
+
+    Attributes:
+        last_cost: the work of the last iteration seen (of this stage, or the one given).
     """
 
     def __init__(self, kind, start_work, w0=W0, stage_work=STAGE_WORK, rtol=STAGE_RTOL,
-                 iterations=None):
+                 iterations=None, last_cost=0.0):
         self.kind = kind
         self.start_work = float(start_work)
         self.w0 = w0
@@ -61,6 +70,8 @@ class StageMonitor:
         self.rtol = rtol
         self.max_iterations = STAGE_ITERATIONS[kind] if iterations is None else iterations
         self.gnorm0 = None
+        self.last_cost = float(last_cost)
+        self._previous_work = None
 
     def check(self, iteration, gnorm, work):
         """The reason why the stage ends after this iteration, or None.
@@ -73,9 +84,14 @@ class StageMonitor:
         if self.gnorm0 is None:
             self.gnorm0 = gnorm
         if iteration == 0:
+            self._previous_work = work
             return None
-        if work >= self.w0:
-            return f"work {work:.1f} reached W0 {self.w0:g}"
+        if self._previous_work is not None:
+            self.last_cost = work - self._previous_work
+        self._previous_work = work
+        if work + self.last_cost >= self.w0:
+            return (f"work {work:.1f} plus the cost {self.last_cost:.1f} of the last "
+                    f"iteration reaches W0 {self.w0:g}")
         if iteration >= self.max_iterations:
             return f"{iteration} iterations, the stage limit of {self.kind.upper()}"
         if self.gnorm0 and gnorm <= self.rtol * self.gnorm0:
@@ -85,9 +101,16 @@ class StageMonitor:
         return None
 
 
-def skip_stage(work, w0=W0):
-    """Whether a regularised stage that would start at ``work`` is skipped."""
-    return work >= w0
+def skip_stage(work, last_cost=0.0, w0=W0):
+    """Whether a regularised stage that would start at ``work`` is skipped: the work plus
+    the cost of the last iteration of the run reaches ``w0``."""
+    return work + last_cost >= w0
+
+
+def skip_reason(work, last_cost, w0=W0):
+    """The reason text of a skipped stage."""
+    return (f"skipped: work {work:.1f} plus the cost {last_cost:.1f} of the last iteration "
+            f"reaches W0 {w0:g}")
 
 
 def simulate(rows, kind, gnorm_key, stages=REGULARISED_STAGES, w0=W0):
@@ -121,11 +144,13 @@ def simulate(rows, kind, gnorm_key, stages=REGULARISED_STAGES, w0=W0):
                     "end_work": row["work"], "reason": reason})
         stage += 1
         start = i
-        while stage < stages and skip_stage(row["work"], w0):
+        cost = monitor.last_cost
+        while stage < stages and skip_stage(row["work"], cost, w0):
             out.append({"start_row": i, "end_row": i, "start_work": row["work"],
-                        "end_work": row["work"], "reason": "skipped: W0 reached"})
+                        "end_work": row["work"],
+                        "reason": skip_reason(row["work"], cost, w0)})
             stage += 1
-        monitor = StageMonitor(kind, row["work"], w0=w0)
+        monitor = StageMonitor(kind, row["work"], w0=w0, last_cost=cost)
         monitor.check(0, row[gnorm_key], row["work"])
     final = rows[out[-1]["end_row"]]["work"] if len(out) == stages else None
     return {"stages": out, "final_start_work": final}

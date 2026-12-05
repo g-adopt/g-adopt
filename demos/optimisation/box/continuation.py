@@ -113,14 +113,16 @@ def run_continuation(problem, variant, schedule, output=None, metadata=None,
     with stop_annotating():
         m = Function(space).assign(problem.control.tape_value())
     records = []
+    # The work of the last iteration of the run, for the prediction of W0 (stage_rule).
+    last_cost = 0.0
     recorder.final_diagnostics["stages"] = records
     for index, stage in enumerate(stages):
         final = index == len(stages) - 1
-        if not final and stage_rule.skip_stage(recorder.work(), limits["w0"]):
+        if not final and stage_rule.skip_stage(recorder.work(), last_cost, limits["w0"]):
             records.append({"stage": index, "beta": stage["beta"], "L": stage["L"],
                             "skipped": True, "start_work": recorder.work(),
-                            "reason": f"skipped: work {recorder.work():.1f} reached W0 "
-                                      f"{limits['w0']:g}"})
+                            "reason": stage_rule.skip_reason(recorder.work(), last_cost,
+                                                             limits["w0"])})
             continue
         with stop_annotating():
             if stage["L"] != length:
@@ -137,7 +139,7 @@ def run_continuation(problem, variant, schedule, output=None, metadata=None,
         counts = {"forward": recorder.forward, "adjoint": recorder.adjoint}
         monitor = None if final else stage_rule.StageMonitor(
             kind, start_work, w0=limits["w0"], stage_work=limits["stage_work"],
-            rtol=limits["rtol"], iterations=limits["iterations"])
+            rtol=limits["rtol"], iterations=limits["iterations"], last_cost=last_cost)
         run(problem, variant, recorder=recorder, stage_monitor=monitor,
             view_suffix=f"stage{index}", output=output, metadata=metadata,
             work_budget=work_budget, initial_radius=radius, max_it=max_it,
@@ -150,6 +152,8 @@ def run_continuation(problem, variant, schedule, output=None, metadata=None,
                         "end_work": recorder.work(), "start_radius": radius,
                         "start_counts": counts, "rows": len(rows),
                         "reason": recorder.stage_reason or recorder.stop_reason})
+        if monitor is not None:
+            last_cost = monitor.last_cost
         recorder.write()
         if final or recorder.over_budget() or recorder.stop_reason.startswith("work budget"):
             break

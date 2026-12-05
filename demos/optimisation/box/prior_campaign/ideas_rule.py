@@ -400,6 +400,18 @@ def stage_ends(run):
     return [(stage, w, e) for stage, (w, e) in sorted(out.items())]
 
 
+def final_stage_start(run, record):
+    """Where the stage with beta = 0 started: the record's own work and the pooled work.
+
+    W0 is a prediction and not a bound (stage_rule.py), so the result prints this and no
+    validity item tests it.
+    """
+    stages = record.get("stages") or []
+    own = next((s["start_work"] for s in stages if s.get("final")), None)
+    pooled = next((r["work"] for r in run.rows if r.get("beta") == 0.0), None)
+    return {"record_work": own, "pooled_work": pooled}
+
+
 def priced_runs(records, groups):
     """``Run`` objects priced within each group of names (dict: group -> names)."""
     runs, prices = {}, {}
@@ -498,8 +510,10 @@ def apply(part, records, e_floor, beta_json=None, checks=None, readings=None):
         out["bias"] = {n: bias_reading(n, runs[n], records[n], reference, beta_json)
                        for n in records if n in ARMS and planned_beta(ARMS[n], beta_json)
                        is not None}
-        out["stages"] = {n: stage_ends(runs[n]) for n in records
-                         if n in ARMS and ARMS[n]["reg"] and ARMS[n]["reg"]["schedule"]}
+        staged = [n for n in records
+                  if n in ARMS and ARMS[n]["reg"] and ARMS[n]["reg"]["schedule"]]
+        out["stages"] = {n: stage_ends(runs[n]) for n in staged}
+        out["final_stage_start"] = {n: final_stage_start(runs[n], records[n]) for n in staged}
         out["readings"] = {}
         for name, partner in T_READINGS:
             if name in records and readings and partner in readings:
@@ -557,8 +571,11 @@ def report(out):
         lines.append(f"bias {name}: beta {b['beta']:.4g}, E_beta {_fmt(b['E_beta'])} "
                      f"({b['source']}), bias-limited at {[w for w, f in b['bias_limited'].items() if f]}")
     for name, ends in (out.get("stages") or {}).items():
+        start = out["final_stage_start"][name]
         lines.append(f"stages {name}: " + ", ".join(f"{s}: work {w:.0f} E {e:.4g}"
-                                                    for s, w, e in ends))
+                                                    for s, w, e in ends)
+                     + f"; beta = 0 from work {_fmt(start['record_work'])} (record), "
+                       f"{_fmt(start['pooled_work'])} (pooled prices)")
     for (name, partner), values in (out.get("readings") or {}).items():
         lines.append(f"reading {name} against {partner}: " + ", ".join(
             f"{w:.0f}: {_fmt(a)} / {_fmt(b)}" for w, (a, b) in values.items()))

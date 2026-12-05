@@ -193,6 +193,11 @@ def test_stage_ends_and_t_readings():
     out = ir.apply(2, records, E_FLOOR, BETA_JSON, readings=readings)
     ends = out["stages"]["G-C"]
     assert [s for s, _, _ in ends] == [0, 1, 2, 3, 4, 5]
+    start = out["final_stage_start"]["G-C"]
+    first_final = [r for r in records["G-C"]["iterations"] if r["beta"] == 0.0][0]
+    assert start["pooled_work"] is not None and start["record_work"] is None
+    assert start["pooled_work"] >= first_final["work"] * 0.5
+    assert "beta = 0 from work" in ir.report(out)
     assert ("G-B", "T-GN-R") in out["readings"]
     assert ("R-L2-B", "T-ROL") in out["readings"]
 

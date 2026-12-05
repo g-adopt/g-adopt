@@ -108,7 +108,9 @@ def test_check_stages():
     assert not ci.check_stages(staged_record("3 iterations, the stage limit of TAO"), "W0")
     assert not ci.check_stages(staged_record("3 iterations, the stage limit of TAO",
                                              restart=(2, 1)), "iterations")
-    record = staged_record("work 401.0 reached W0 400")
+    w0 = "work 351.0 plus the cost 60.0 of the last iteration reaches W0 400"
+    assert ci.check_stages(staged_record(w0), "W0")
+    record = staged_record(w0)
     record["iterations"][-1]["prior_term"] = 0.5
     assert not ci.check_stages(record, "W0")
 

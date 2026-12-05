@@ -167,7 +167,7 @@ def compare_tolerance(a, b, row0=1e-10, rows=1e-6, max_rows=3,
     return ok
 
 
-STAGE_REASONS = {"W0": "reached W0", "iterations": "iterations, the stage limit",
+STAGE_REASONS = {"W0": "reaches W0", "iterations": "iterations, the stage limit",
                  "fall": "convergence measure fell", "work": "work units in the stage",
                  "skipped": "skipped"}
 
