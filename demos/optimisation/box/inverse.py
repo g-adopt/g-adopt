@@ -74,6 +74,13 @@ def parse_args(argv=None):
                              "Compute sigma and L from the doubles of a record "
                              "(sigma = 1/sqrt(metric_c_d), L = "
                              "sqrt(metric_c_s/metric_c_d)), never from rounded digits")
+    parser.add_argument("--prior-L-h", type=float, default=None,
+                        help="lateral length of an anisotropic metric; needs "
+                             "--prior-L-v and --prior-sigma, and replaces --prior-L. "
+                             "The stiffness term is L_h^2 (d_x u, d_x v) + "
+                             "L_v^2 (d_z u, d_z v), over sigma^2")
+    parser.add_argument("--prior-L-v", type=float, default=None,
+                        help="vertical length of an anisotropic metric; see --prior-L-h")
     parser.add_argument("--wall-treatment", default="free", choices=("free", "pinned"),
                         help="'pinned' gives the top and bottom wall nodes equal "
                              "lower and upper bounds at the wall values (bottom 1, "
@@ -262,6 +269,16 @@ def prior_record(problem, riesz):
     if problem.m0 is not None:
         from firedrake import assemble, dx
         block["m0_norm"] = float(assemble(problem.m0 ** 2 * dx) ** 0.5)
+    if weights.get("prior_L_h") is not None:
+        # The anisotropic metric of part 3 of the second box study: no single L.
+        block["kind"] = "sigma-Lh-Lv"
+        block["L_h"] = weights["prior_L_h"]
+        block["L_v"] = weights["prior_L_v"]
+        block["form_c_h"] = 2 * weights["metric_c_h"]
+        block["form_c_v"] = 2 * weights["metric_c_v"]
+        block["form_c_d"] = 2 * weights["metric_c_d"]
+        block["sigma_implied"] = 1.0 / math.sqrt(weights["metric_c_d"])
+        return block
     if riesz == "regularisation":
         c_d, c_s = weights["metric_c_d"], weights["metric_c_s"]
         block["form_c_d"] = 2 * c_d
@@ -329,6 +346,7 @@ def main(argv=None):
         prior_sigma=args.prior_sigma, prior_L=args.prior_L,
         wall_treatment=args.wall_treatment, prior_wall_bc=args.prior_wall_bc,
         initial_guess_walls=args.initial_guess_walls,
+        prior_L_h=args.prior_L_h, prior_L_v=args.prior_L_v,
     )
     log(f"Problem built: window {problem.window} steps, control dofs "
         f"{problem.Tic.function_space().dim()}, inner product {problem.inner_product.name}, "

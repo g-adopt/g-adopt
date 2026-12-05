@@ -147,6 +147,48 @@ class InverseProblem:
     wall_nodes: dict = field(default_factory=dict)
     wall_weights: dict = field(default_factory=dict)
     wall_settings: dict = field(default_factory=dict)
+    wall_value_bcs: list = field(default_factory=list)
+    taped_functional: object = None
+    regulariser: object = None
+    velocity_weight: float = 0.0
+    forward_model: dict = field(default_factory=dict)
+    _prior_means: dict = field(default_factory=dict)
+
+    def prior_mean(self, kind):
+        """A prior mean of the second box study, built on first use.
+
+        Args:
+            kind: ``"true-average"`` (``m0``: the stored layer average at the window
+                start with the wall values; the stored index is one step late, see
+                ``forward.py``), ``"true-average-raw"`` (the same without the wall
+                values: the mean of the T runs) or ``"observed-average"`` (the layer
+                average of ``Tobs`` with the wall values, DECISIONS item 32).
+
+        Returns:
+            Function in the control space. It is computed off the tape and cached.
+        """
+        if kind in self._prior_means:
+            return self._prior_means[kind]
+        Q1 = self.Tic.function_space()
+        with stop_annotating():
+            if kind == "true-average":
+                value = self.m0
+            elif kind == "true-average-raw":
+                value = Function(Q1, name="Prior_Mean_Raw").assign(self.Taverage)
+            elif kind == "observed-average":
+                # The averaging of forward.py, so that the result equals the stored
+                # Average_Temperature of the last step.
+                resolution = int(round(np.sqrt(Q1.dim()))) - 1
+                averager = LayerAveraging(self.mesh, np.linspace(0, 1.0, resolution * 2),
+                                          quad_degree=6)
+                value = Function(Q1, name="Prior_Mean_Observed")
+                averager.extrapolate_layer_average(value, averager.get_layer_average(self.Tobs))
+                for bc in self.wall_value_bcs:
+                    bc.apply(value)
+            else:
+                raise ValueError(f"unknown prior mean {kind!r}")
+        self._prior_means[kind] = value
+        return value
 
     def control_error(self, m=None):
         """Relative L2 error of a control value against the true initial temperature.
@@ -229,6 +271,10 @@ class InverseProblem:
             float. Exactly 0.0 when both weights are zero, which is the case of every
             run without regularisation in the objective; no assembly happens then.
         """
+        if self.regulariser is not None:
+            if m is None:
+                m = self.control.tape_value()
+            return self.regulariser.prior_value(m)
         c_d = self.weights.get("c_d", 0.0)
         c_s = self.weights.get("c_s", 0.0)
         if c_d == 0.0 and c_s == 0.0:
@@ -304,7 +350,7 @@ class InverseProblem:
         }
 
 
-def make_inner_product(Q1, name, c_d=1.0, c_s=0.0, bcs=None):
+def make_inner_product(Q1, name, c_d=1.0, c_s=0.0, bcs=None, c_h=None, c_v=None):
     """Build an ``InnerProduct`` on the control space.
 
     Args:
@@ -313,6 +359,9 @@ def make_inner_product(Q1, name, c_d=1.0, c_s=0.0, bcs=None):
             ``c_d (u, v) + c_s (grad u, grad v)``.
         c_d: coefficient of the mass term. Ignored for ``"L2"``.
         c_s: coefficient of the stiffness term. Ignored for ``"L2"``.
+        c_h, c_v: when given (both), the stiffness term is anisotropic,
+            ``c_h (d_x u, d_x v) + c_v (d_z u, d_z v)`` with x lateral and z vertical,
+            and ``c_s`` is ignored.
 
     Returns:
         InnerProduct
@@ -323,6 +372,14 @@ def make_inner_product(Q1, name, c_d=1.0, c_s=0.0, bcs=None):
     if name == "L2":
         def form(u, v):
             return inner(u, v) * dx
+    elif name == "regularisation" and (c_h is not None or c_v is not None):
+        if c_h is None or c_v is None:
+            raise ValueError("an anisotropic metric needs both c_h and c_v")
+        c_d, c_h, c_v = Constant(c_d), Constant(c_h), Constant(c_v)
+
+        def form(u, v):
+            return (c_d * inner(u, v) * dx + c_h * u.dx(0) * v.dx(0) * dx
+                    + c_v * u.dx(1) * v.dx(1) * dx)
     elif name == "regularisation":
         c_d = Constant(c_d)
         c_s = Constant(c_s)
@@ -365,7 +422,8 @@ def build_problem(checkpoint, window=10, alpha_d=1e-3, alpha_s=1e-3,
                   prior_sigma=None, prior_L=None,
                   wall_treatment="free", prior_wall_bc="none",
                   initial_guess_walls=False,
-                  checkpointing_schedule=None):
+                  checkpointing_schedule=None,
+                  prior_L_h=None, prior_L_v=None):
     """Tape the forward model once and return the inverse problem.
 
     Args:
@@ -401,6 +459,10 @@ def build_problem(checkpoint, window=10, alpha_d=1e-3, alpha_s=1e-3,
             of the identity, because the misfit term carries weight 1.
         prior_L: the correlation length ``L`` of the same statement, in the
             non-dimensional length of the box.
+        prior_L_h, prior_L_v: an anisotropic metric in place of ``prior_L``:
+            ``(1 / sigma^2) (M + L_h^2 K_x + L_v^2 K_z)`` with ``K_x`` and ``K_z`` the
+            stiffness matrices of the lateral and the vertical derivative. Both
+            are given together with ``prior_sigma``.
         wall_treatment: ``"free"`` keeps the bounds [0, 1] on every node.
             ``"pinned"`` gives the wall nodes equal lower and upper bounds, the
             wall values of the temperature (bottom 1, top 0). BNK puts a variable
@@ -496,9 +558,30 @@ def build_problem(checkpoint, window=10, alpha_d=1e-3, alpha_s=1e-3,
     # terms when the metric weights are the objective weights, which is the default.
     # When the objective has no regularisation the two are separate numbers, and the
     # metric is then an operator of the same shape that is not a term in J.
-    if (prior_sigma is None) != (prior_L is None):
+    anisotropic = prior_L_h is not None or prior_L_v is not None
+    m_c_h = m_c_v = None
+    if anisotropic:
+        if prior_L_h is None or prior_L_v is None or prior_sigma is None:
+            raise ValueError("prior_L_h and prior_L_v must be given together, with "
+                             "prior_sigma")
+        if prior_L is not None:
+            raise ValueError("give prior_L or the pair prior_L_h, prior_L_v, not both")
+        if inner_product != "regularisation":
+            raise ValueError("an anisotropic metric needs the 'regularisation' inner "
+                             f"product, and inner_product is {inner_product!r}")
+        if metric_alpha_d is not None or metric_alpha_s is not None:
+            raise ValueError("give either the prior statement or the metric weights")
+        if prior_sigma <= 0 or prior_L_h < 0 or prior_L_v < 0:
+            raise ValueError(f"need sigma > 0 and lengths >= 0, got sigma={prior_sigma}, "
+                             f"L_h={prior_L_h}, L_v={prior_L_v}")
+        m_alpha_d = m_alpha_s = None
+        m_c_d = 1.0 / prior_sigma ** 2
+        m_c_s = None
+        m_c_h = prior_L_h ** 2 / prior_sigma ** 2
+        m_c_v = prior_L_v ** 2 / prior_sigma ** 2
+    elif (prior_sigma is None) != (prior_L is None):
         raise ValueError("prior_sigma and prior_L must be given together")
-    if prior_sigma is not None:
+    elif prior_sigma is not None:
         # The prior statement of the same operator. The two coefficients are
         # numbers of their own and depend on neither the data nor the mesh, while
         # the legacy weights below are scaled by data norms, which change with the
@@ -521,7 +604,7 @@ def build_problem(checkpoint, window=10, alpha_d=1e-3, alpha_s=1e-3,
         m_alpha_s = alpha_s if metric_alpha_s is None else metric_alpha_s
         m_c_d = m_alpha_d * norm_obs / norm_damping
         m_c_s = m_alpha_s * norm_obs / norm_smoothing
-    if inner_product == "regularisation" and (m_c_d <= 0 or m_c_s < 0):
+    if inner_product == "regularisation" and (m_c_d <= 0 or (m_c_s or 0.0) < 0):
         # The mass term is what makes the form positive definite. The stiffness
         # matrix alone has the constants in its null space, because the form carries
         # no boundary condition, and a direct solver factorises it without
@@ -574,8 +657,12 @@ def build_problem(checkpoint, window=10, alpha_d=1e-3, alpha_s=1e-3,
         if prior_wall_bc == "dirichlet":
             operator_bcs = [DirichletBC(Q1, 0.0, boundary.bottom),
                             DirichletBC(Q1, 0.0, boundary.top)]
-    ip = make_inner_product(Q1, inner_product, c_d=2 * m_c_d, c_s=2 * m_c_s,
-                            bcs=operator_bcs)
+    if anisotropic:
+        ip = make_inner_product(Q1, inner_product, c_d=2 * m_c_d, c_h=2 * m_c_h,
+                                c_v=2 * m_c_v, bcs=operator_bcs)
+    else:
+        ip = make_inner_product(Q1, inner_product, c_d=2 * m_c_d, c_s=2 * m_c_s,
+                                bcs=operator_bcs)
 
     # The initial guess is data, not part of the model, so it is set without
     # annotation. The Control is the first tape entry that involves ``Tic``.
@@ -691,6 +778,14 @@ def build_problem(checkpoint, window=10, alpha_d=1e-3, alpha_s=1e-3,
                 bc.apply(T_lb)
                 bc.apply(T_ub)
 
+    weights = {"alpha_d": alpha_d, "alpha_s": alpha_s, "c_d": c_d, "c_s": c_s,
+               "metric_alpha_d": m_alpha_d, "metric_alpha_s": m_alpha_s,
+               "metric_c_d": m_c_d, "metric_c_s": m_c_s,
+               "prior_sigma": prior_sigma, "prior_L": prior_L}
+    if anisotropic:
+        weights.update(metric_c_h=m_c_h, metric_c_v=m_c_v, prior_L_h=prior_L_h,
+                       prior_L_v=prior_L_v)
+
     return InverseProblem(
         reduced_functional=reduced_functional,
         control=control,
@@ -700,10 +795,7 @@ def build_problem(checkpoint, window=10, alpha_d=1e-3, alpha_s=1e-3,
         T=T,
         bounds=(T_lb, T_ub),
         inner_product=ip,
-        weights={"alpha_d": alpha_d, "alpha_s": alpha_s, "c_d": c_d, "c_s": c_s,
-                 "metric_alpha_d": m_alpha_d, "metric_alpha_s": m_alpha_s,
-                 "metric_c_d": m_c_d, "metric_c_s": m_c_s,
-                 "prior_sigma": prior_sigma, "prior_L": prior_L},
+        weights=weights,
         window=window,
         mesh=mesh,
         norm_obs=float(norm_obs),
@@ -719,4 +811,6 @@ def build_problem(checkpoint, window=10, alpha_d=1e-3, alpha_s=1e-3,
                        "first_guess_walls": bool(guess_walls),
                        "wall_nodes_bottom": int(len(wall_nodes["bottom"])),
                        "wall_nodes_top": int(len(wall_nodes["top"]))},
+        wall_value_bcs=wall_value_bcs,
+        taped_functional=reduced_functional,
     )
