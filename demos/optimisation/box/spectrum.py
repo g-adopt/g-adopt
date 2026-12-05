@@ -17,9 +17,10 @@ duals, zero on the walls, A at ``--omega-L``) and applies ``H_GN`` to every colu
 needs no metric of its own: ``H_GN`` reads only the tape. ``second`` builds the problem
 with the metric of one L, checks that it replays the same point (J bitwise and the
 md5 of the CG1 node coordinates), and runs the second pass with the Gauss-Newton
-product (``gn``) or pyadjoint's full Hessian (``full``). It writes the Ritz values,
-the residual of every pair, the single-pass estimates, the anisotropy of the leading
-Ritz vectors and the bias table of section 3.5 of the plan. ``combine`` needs numpy
+product (``gn``) or pyadjoint's full Hessian (``full``). It saves the Ritz pairs and
+``H Q`` first, then writes the residual of every pair, the single-pass estimates, the
+anisotropy of the leading Ritz vectors and, at the truth only, the bias table of
+section 3.2 of the plan; an error in a reading goes into the JSON. ``combine`` needs numpy
 only: from a ``gn`` and a ``full`` run at one L it gives ``v_i^T H v_i / lambda_i``,
 the full-Hessian curvature over the Gauss-Newton curvature along each Ritz vector.
 
@@ -179,15 +180,16 @@ def first_pass(args):
                                       bcs=problem.inner_product.bcs)
         ops = Operators(problem, omega_ip)
         n = problem.Tic.function_space().dim()
+        md5 = coordinates_md5(problem)
         G = reig.gaussian_duals(n, args.directions, args.seed, fixed=walls(problem))
         Omega = ops.binv(G)
         Ybar = ops.products(Omega, gauss_newton_product(problem))
     np.savez(args.out, omega=Omega, ybar=Ybar, J=J, point=args.point, seed=args.seed,
-             omega_L=args.omega_L, coordinates_md5=coordinates_md5(problem),
+             omega_L=args.omega_L, coordinates_md5=md5,
              window=args.window, product_times=np.array(ops.product_times))
     info = {"step": "first", "point": args.point, "J": J, "directions": args.directions,
             "seed": args.seed, "omega_L": args.omega_L, "n": int(n),
-            "product_times": ops.product_times, "coordinates_md5": coordinates_md5(problem)}
+            "product_times": ops.product_times, "coordinates_md5": md5}
     _write_json(info, args.json)
     return 0
 
@@ -211,7 +213,7 @@ def bias_table(problem, V, lam, m_true):
     floor = problem.initial_misfit(m_true)
     out = {"floor": floor, "norm_ic": problem.norm_ic, "beta": list(BETA_GRID), "E_pred": {}}
     for kind in PRIOR_MEANS:
-        m0 = problem.prior_means[kind]
+        m0 = problem.prior_mean(kind)
         e0 = ip.riesz_map(assemble(ip.form(Function(space).assign(m0 - m_true),
                                            TestFunction(space))))
         e0_vec = np.array(e0.dat.data_ro)
@@ -261,22 +263,30 @@ def second_pass(args):
         ops = Operators(problem)
         Omega, Ybar = first["omega"], first["ybar"]
         result = reig.double_pass(Ybar, ops.binv, ops.b, lambda X: ops.products(X, product))
-        single = (reig.single_pass(Ybar, Omega, result["Q"], ops.b).tolist()
-                  if args.hessian == "gn" else None)
         lam = result["eigenvalues"]
-        positive = lam > 0
-        bias = (bias_table(problem, result["V"][:, positive], lam[positive], m)
-                if args.hessian == "gn" else None)
-        aniso = anisotropy(problem, result["V"]) if args.hessian == "gn" else None
-    np.savez(args.out, V=result["V"], Q=result["Q"], T=result["T"], U=result["U"],
-             eigenvalues=lam, rho=result["rho"], hessian=args.hessian)
+        # The products are saved before any reading, so that a failed reading cannot
+        # lose them.
+        np.savez(args.out, V=result["V"], Q=result["Q"], T=result["T"], U=result["U"],
+                 HQ=result["HQ"], eigenvalues=lam, rho=result["rho"], hessian=args.hessian)
+        single = aniso = bias = None
+        reading_errors = []
+        if args.hessian == "gn":
+            try:
+                single = reig.single_pass(Ybar, Omega, result["Q"], ops.b).tolist()
+                aniso = anisotropy(problem, result["V"])
+                if point == "truth":
+                    # The bias table is the linear model at the truth only.
+                    positive = lam > 0
+                    bias = bias_table(problem, result["V"][:, positive], lam[positive], m)
+            except Exception as error:  # noqa: BLE001 -- a reading never loses the pass
+                reading_errors.append(f"{type(error).__name__}: {error}")
     info = {"step": "second", "hessian": args.hessian, "point": point, "J": J,
             "L": args.prior_L, "L_h": args.prior_L_h, "L_v": args.prior_L_v,
             "sigma": SIGMA, "directions": int(Omega.shape[1]),
             "eigenvalues": lam.tolist(), "rho": result["rho"].tolist(),
             "single_pass": single, "anisotropy": aniso, "bias": bias,
             "product_times": ops.product_times, "first": str(args.first),
-            "coordinates_md5": md5}
+            "coordinates_md5": md5, "reading_errors": reading_errors}
     _write_json(info, args.json)
     return 0
 
@@ -284,9 +294,11 @@ def second_pass(args):
 def combine(args):
     """``v_i^T H v_i / lambda_i`` along the Gauss-Newton Ritz vectors (numpy only)."""
     gn, full = np.load(args.gn), np.load(args.full)
-    if not np.array_equal(gn["Q"], full["Q"]):
-        print("the two runs have different bases Q (another first pass or L)",
-              file=sys.stderr)
+    # Two jobs build Q from one first pass; 1e-10 allows round-off between nodes.
+    difference = np.max(np.abs(gn["Q"] - full["Q"])) / np.max(np.abs(gn["Q"]))
+    if not difference <= 1e-10:
+        print(f"the two runs have different bases Q (relative difference {difference:.3e}; "
+              "another first pass or L)", file=sys.stderr)
         return 2
     U, lam = gn["U"], gn["eigenvalues"]
     curvature = np.diag(U.T @ full["T"] @ U)
