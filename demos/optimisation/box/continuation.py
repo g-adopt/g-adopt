@@ -77,7 +77,7 @@ def tao_radius(rows, arm_radius):
 
 def run_continuation(problem, variant, schedule, output=None, metadata=None,
                      work_budget=0.0, initial_radius=1e-2, max_it=5000, gradient_rtol=0.0,
-                     **kwargs):
+                     limits=None, **kwargs):
     """Run the regularised stages of ``schedule`` and then the stage with beta = 0.
 
     Args:
@@ -89,6 +89,9 @@ def run_continuation(problem, variant, schedule, output=None, metadata=None,
         initial_radius: the radius of the arm; the first stage starts with it.
         max_it: the iteration limit of every solver object.
         gradient_rtol: the relative gradient test of the stage with beta = 0.
+        limits: the stage limits ``{"w0", "stage_work", "rtol", "iterations"}``; None
+            takes ``stage_rule.default_limits``. The gate runs on the tiny state set
+            small limits to make every end of a stage happen.
         **kwargs: the other arguments of ``optimisers.run``.
 
     Returns:
@@ -98,6 +101,7 @@ def run_continuation(problem, variant, schedule, output=None, metadata=None,
     if wrapper is None:
         raise ValueError("a continuation needs a problem built with regularised=True")
     kind = stage_rule.kind_of(variant)
+    limits = dict(stage_rule.default_limits(kind), **(limits or {}))
     recorder = Recorder(problem, output=output, metadata=metadata or {},
                         work_budget=work_budget)
     recorder.attach()
@@ -112,11 +116,11 @@ def run_continuation(problem, variant, schedule, output=None, metadata=None,
     recorder.final_diagnostics["stages"] = records
     for index, stage in enumerate(stages):
         final = index == len(stages) - 1
-        if not final and stage_rule.skip_stage(recorder.work()):
+        if not final and stage_rule.skip_stage(recorder.work(), limits["w0"]):
             records.append({"stage": index, "beta": stage["beta"], "L": stage["L"],
                             "skipped": True, "start_work": recorder.work(),
                             "reason": f"skipped: work {recorder.work():.1f} reached W0 "
-                                      f"{stage_rule.W0:g}"})
+                                      f"{limits['w0']:g}"})
             continue
         with stop_annotating():
             if stage["L"] != length:
@@ -131,7 +135,9 @@ def run_continuation(problem, variant, schedule, output=None, metadata=None,
         recorder.stage_reason = None
         start_work, start_rows = recorder.work(), len(recorder.iterations)
         counts = {"forward": recorder.forward, "adjoint": recorder.adjoint}
-        monitor = None if final else stage_rule.StageMonitor(kind, start_work)
+        monitor = None if final else stage_rule.StageMonitor(
+            kind, start_work, w0=limits["w0"], stage_work=limits["stage_work"],
+            rtol=limits["rtol"], iterations=limits["iterations"])
         run(problem, variant, recorder=recorder, stage_monitor=monitor,
             view_suffix=f"stage{index}", output=output, metadata=metadata,
             work_budget=work_budget, initial_radius=radius, max_it=max_it,

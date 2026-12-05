@@ -59,7 +59,9 @@ def make(name, base=None, beta_json=BETA_JSON):
                       reg_beta=ir.planned_beta(spec, beta_json))
         if reg["schedule"]:
             schedule = beta_json["schedules"][reg["schedule"]]
-            record.update(schedule=schedule, schedule_name=reg["schedule"], reg_beta=None)
+            record.update(schedule=schedule, schedule_name=reg["schedule"], reg_beta=None,
+                          stage_limits=ir.stage_rule.default_limits(
+                              ir.stage_rule.kind_of(spec["optimiser"])))
             betas = [s["beta"] for s in schedule] + [0.0]
             rows = record["iterations"]
             for i, row in enumerate(rows):
@@ -123,6 +125,7 @@ def test_beta_c_from_beta_json():
     (lambda r: r["iterations"][-1].update(stage=0), "stage 0 after"),
     (lambda r: r.update(schedule=r["schedule"][:4]), "schedule"),
     (lambda r: r["iterations"][2].pop("stage"), "stage None"),
+    (lambda r: r["stage_limits"].update(w0=20.0), "stage limits"),
 ])
 def test_invalid_continuation_record(change, text):
     records = records_of(2)

@@ -54,8 +54,10 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "cylindrical"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import unregularised_rule as ur  # noqa: E402
 import path_rule as pr  # noqa: E402
+import stage_rule  # noqa: E402
 
 SIGMA, L22 = pr.SIGMA, pr.L22
 E0 = 0.3938628339258161
@@ -296,6 +298,10 @@ def validity(name, record, beta_json=None, tiny=False):
         if schedule is not None:
             if record.get("schedule") != schedule or record.get("schedule_name") != reg["schedule"]:
                 messages.append("the schedule of the record differs from beta.json")
+            if not tiny and record.get("stage_limits") != stage_rule.default_limits(
+                    stage_rule.kind_of(spec["optimiser"])):
+                messages.append(f"stage limits {record.get('stage_limits')!r} are not the "
+                                "limits of the plan")
     elif "reg_beta" in record:
         messages.append("a term in J in an arm without one")
     if spec["tao_options"] is not None:

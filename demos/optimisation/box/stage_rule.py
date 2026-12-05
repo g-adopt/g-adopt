@@ -32,6 +32,12 @@ STAGE_RTOL = 0.1
 REGULARISED_STAGES = 5
 
 
+def default_limits(kind):
+    """The limits of the plan, as ``continuation.run_continuation`` takes them."""
+    return {"w0": W0, "stage_work": STAGE_WORK, "rtol": STAGE_RTOL,
+            "iterations": STAGE_ITERATIONS[kind]}
+
+
 def kind_of(variant):
     """``"rol"`` or ``"tao"`` for an optimiser name of ``optimisers.VARIANTS``."""
     return "rol" if variant.startswith("rol") else "tao"

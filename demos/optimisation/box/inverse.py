@@ -99,6 +99,18 @@ def parse_args(argv=None):
                              "(spectrum_rule.py), then beta = 0 to the budget")
     parser.add_argument("--schedule", default=None,
                         help="the name of the schedule in --continuation")
+    parser.add_argument("--stage-w0", type=float, default=None,
+                        help="continuation: the work at which the stage with beta = 0 "
+                             "starts at the latest (default 400); for gate runs only")
+    parser.add_argument("--stage-work", type=float, default=None,
+                        help="continuation: the work limit of a regularised stage "
+                             "(default 150); for gate runs only")
+    parser.add_argument("--stage-iterations", type=int, default=None,
+                        help="continuation: the iteration limit of a regularised stage "
+                             "(default 3 for TAO, 25 for ROL); for gate runs only")
+    parser.add_argument("--stage-rtol", type=float, default=None,
+                        help="continuation: the fall of the convergence measure that "
+                             "ends a regularised stage (default 0.1); for gate runs only")
     parser.add_argument("--surface", default="free", choices=("free", "imposed"),
                         help="'imposed' imposes the stored reference velocity of each "
                              "step on the top boundary; 'free' keeps free slip (default)")
@@ -428,6 +440,15 @@ def main(argv=None):
         record["prior_mean"] = args.prior_mean
         record["schedule"] = schedule
         record["schedule_name"] = args.schedule
+        if schedule is not None:
+            import stage_rule
+            limits = stage_rule.default_limits(stage_rule.kind_of(args.optimiser))
+            for key, value in (("w0", args.stage_w0), ("stage_work", args.stage_work),
+                               ("iterations", args.stage_iterations),
+                               ("rtol", args.stage_rtol)):
+                if value is not None:
+                    limits[key] = value
+            record["stage_limits"] = limits
         record["prior"]["m0"] = args.prior_mean
         from firedrake import assemble, dx
         record["prior"]["m0_norm"] = float(
@@ -456,7 +477,8 @@ def main(argv=None):
 
     if schedule is not None:
         from continuation import run_continuation
-        recorder = run_continuation(problem, args.optimiser, schedule, **kwargs)
+        recorder = run_continuation(problem, args.optimiser, schedule,
+                                    limits=record["stage_limits"], **kwargs)
     else:
         recorder = run(problem, args.optimiser, **kwargs)
 
