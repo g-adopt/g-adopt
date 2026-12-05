@@ -674,8 +674,11 @@ def replay(state, window=5):
                 gn_checks.zero_residual_box(problem)
                 rf(m)
                 rf.derivative()
+                # The full product first: the release step of a Gauss-Newton product
+                # clears the adjoint state that a full product needs.
+                full = gn_checks.full_hessian(rf, v)
                 operator = GaussNewtonOperator(rf, expected_count=1)
-                d = gn_checks.max_relative(operator.action(v), gn_checks.full_hessian(rf, v))
+                d = gn_checks.max_relative(operator.action(v), full)
                 ok &= _say(d < 1e-7, "V2 I: Gauss-Newton equals the full Hessian at zero "
                            "residual", d, 1e-7)
     return ok
