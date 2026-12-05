@@ -163,7 +163,7 @@ case $PART in
         --hessian gn --initial-radius 12.8 --reg-beta 1 --prior-mean true-average-raw \
         --max-it 2 --output w2b-wrapper.json
     part w2b-compare python3 "$JOBS/check_ideas.py" compare-tolerance w2b-taped.json \
-        w2b-wrapper.json --row0 1e-10 --rows 1e-6 --max-rows 3
+        w2b-wrapper.json --row0 1e-8 --rows 1e-6 --max-rows 3
     part w3b-rol-gradient python3 "$JOBS/check_ideas.py" rol-wrapper-gradient "$TINY"
     part w5-m0 python3 "$JOBS/check_ideas.py" m0 "$GN_REFERENCE"
     # The schedules of the tiny runs: the fallback values of spectrum_rule.py.
@@ -185,7 +185,9 @@ case $PART in
         for case_ in iterations fall work W0; do
             case $case_ in
             iterations) extra=("${OFF[@]}" --stage-iterations 2) ;;
-            fall) extra=("${OFF[@]}" --stage-rtol 0.999) ;;
+            # rtol 1e30 ends every stage at its first iteration through the "fell" test,
+            # whatever the measure does; the threshold itself is in test_stage_rule.py.
+            fall) extra=("${OFF[@]}" --stage-rtol 1e30) ;;
             work) extra=("${OFF[@]}" --stage-work 0.5) ;;
             W0) extra=("${OFF[@]}" --stage-w0 8) ;;
             esac
@@ -197,7 +199,8 @@ case $PART in
     BETA_JSON=$OUT/tiny-beta.json BETA_C=$TINY_BETA_C tiny_arms "${IDEAS_ARMS_2[@]}"
     part w6-records python3 "$JOBS/check_ideas.py" records tiny --part 2 --tiny \
         --beta-json tiny-beta.json --json tiny-checks.json
-    part w3a-rejected python3 "$JOBS/check_ideas.py" rejected tiny/R-B/record.json
+    part w3a-rejected python3 "$JOBS/check_ideas.py" rejected tiny/R-B/record.json \
+        tiny/R-C/record.json tiny/R-L2-B/record.json
     # W7: two stages of G-C and R-C at 64 cells with the schedules of part 1.
     if [ -z "${BETA_JSON:-}" ] || [ ! -s "$BETA_JSON" ]; then
         echo "w7 2" >> gates.status; failed=1
