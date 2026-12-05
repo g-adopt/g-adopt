@@ -173,12 +173,43 @@ def test_bias_note_fires_with_a_large_predicted_bias():
     betas = [10.0 ** (j / 4.0) for j in range(-12, 25)]
     table = {k: [0.02] * len(betas) for k in ("observed-average", "true-average",
                                               "true-average-raw")}
-    beta_json = dict(BETA_JSON, bias={"beta": betas, "E_pred": table})
+    # Beta 1 inside the measured range at the truth (smallest measured 0.5).
+    beta_json = dict(BETA_JSON, bias={"beta": betas, "E_pred": table},
+                     truth={"measured": [100.0, 10.0, 0.5]})
     out = ir.apply(2, records_of(2, beta_json), E_FLOOR, beta_json)
     b = out["bias"]["G-B"]
     assert b["source"] == "predicted" and b["E_beta"] == 0.02
     # E of R-L2 is 0.047 at 200, 0.038 at 400 and 0.026 at 800 (path study).
     assert b["bias_limited"] == {200.0: False, 400.0: True, 800.0: True}
+
+
+def test_upper_estimate_below_the_measured_range_gives_no_note():
+    """REVIEW-RESULT-1.md finding 4: beta 1 below the smallest measured eigenvalue at the
+    truth (30.59 in part 1) reads the unresolved part of m0 - m_true, 0.032."""
+    betas = [10.0 ** (j / 4.0) for j in range(-12, 25)]
+    table = {k: [0.032] * len(betas) for k in ("observed-average", "true-average",
+                                               "true-average-raw")}
+    beta_json = dict(BETA_JSON, bias={"beta": betas, "E_pred": table},
+                     truth={"measured": [4.63e7, 3.2e5, 30.58596519825067]})
+    out = ir.apply(2, records_of(2, beta_json), E_FLOOR, beta_json)
+    for name in ("G-B", "N-B", "R-B", "R-L2-B"):
+        b = out["bias"][name]
+        assert b["source"].startswith("upper estimate"), b["source"]
+        assert not any(b["bias_limited"].values())
+    # beta_c 37.5 of the test beta.json lies inside the measured range: a prediction.
+    g = out["bias"]["G-Bc"]
+    assert g["source"] == "predicted" and g["bias_limited"][800.0]
+    assert "bias-limited at []" in ir.report(out)
+
+
+def test_upper_estimate_without_a_truth_spectrum():
+    betas = [10.0 ** (j / 4.0) for j in range(-12, 25)]
+    table = {k: [0.032] * len(betas) for k in ("observed-average", "true-average",
+                                               "true-average-raw")}
+    beta_json = dict(BETA_JSON, bias={"beta": betas, "E_pred": table})
+    out = ir.apply(2, records_of(2, beta_json), E_FLOOR, beta_json)
+    assert out["bias"]["G-B"]["source"].startswith("upper estimate")
+    assert not any(out["bias"]["G-B"]["bias_limited"].values())
 
 
 def test_bias_unknown_without_convergence_or_prediction():
@@ -294,3 +325,17 @@ def test_ideas_flags_equal_arms():
             assert common in args
         options = [args[i + 1] for i, a in enumerate(args) if a == "--tao-opt"]
         assert options == (["tao_bnk_imax=0"] if spec["tao_options"] else [])
+
+
+def test_part_1_beta_json_gives_upper_estimates_at_beta_1():
+    """The real beta.json of part 1 (copy on reunion): beta 1 is below the smallest
+    measured eigenvalue at the truth, beta_c is above it."""
+    path = Path(os.path.expanduser("~/runs/next-ideas/part1/beta.json"))
+    if not path.exists():
+        pytest.skip(f"{path} absent")
+    beta_json = json.loads(path.read_text())
+    assert ir.smallest_measured_at_truth(beta_json) == pytest.approx(30.586, rel=1e-4)
+    out = ir.apply(2, records_of(2, beta_json), E_FLOOR, beta_json)
+    assert out["bias"]["G-B"]["source"].startswith("upper estimate")
+    assert not any(out["bias"]["G-B"]["bias_limited"].values())
+    assert out["bias"]["G-Bc"]["source"] == "predicted"

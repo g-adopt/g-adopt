@@ -38,11 +38,13 @@ Part 2, bias (beta > 0 means that the minimiser is not the truth). The target st
 truth, so the verdicts stay as computed. For each fixed-beta arm the rule gives
 ``E_beta``: E of the last row when the run converged by the rows (E and the prior term
 each change by less than 1 percent over the last 100 work units, review finding 6; the
-T runs T-GN-R, T-N and T-N-R pass, T-ROL does not), else
-``E_pred(beta)`` from the bias reading of part 1 (marked as predicted), else unknown. A
-class at a reading level W carries the note "bias-limited" when
-``E_beta >= E_R-L2(W) / 2``: the arm cannot pass the ratio test at W even when it
-converges. The continuation arms end at beta = 0; the rule prints E at the end of each
+T runs T-GN-R, T-N and T-N-R pass, T-ROL does not), else, when beta is at or above the
+smallest measured eigenvalue at the truth,
+``E_pred(beta)`` from the bias reading of part 1 (marked as predicted); below that
+eigenvalue ``E_pred`` is an upper estimate (REVIEW-RESULT-1.md finding 4) and is printed
+as such; else unknown. A class at a reading level W carries the note "bias-limited" when
+a converged or predicted ``E_beta >= E_R-L2(W) / 2``: the arm cannot pass the ratio test
+at W even when it converges. An upper estimate gives no note. The continuation arms end at beta = 0; the rule prints E at the end of each
 stage.
 """
 
@@ -372,6 +374,12 @@ def predicted_bias(beta, beta_json):
     return bias["E_pred"]["observed-average"][j]
 
 
+def smallest_measured_at_truth(beta_json):
+    """The smallest measured eigenvalue of the spectrum at the truth, or None."""
+    measured = (((beta_json or {}).get("truth") or {}).get("measured")) or []
+    return measured[-1] if measured else None
+
+
 def bias_reading(name, run, record, reference, beta_json):
     """``E_beta`` and the "bias-limited" note per reading level of a fixed-beta arm."""
     beta = planned_beta(ARMS[name], beta_json)
@@ -381,13 +389,20 @@ def bias_reading(name, run, record, reference, beta_json):
         e_beta, source = run.rows[-1]["control_error"], "converged"
     else:
         e_beta, source = predicted_bias(beta, beta_json), "predicted"
+        lowest = smallest_measured_at_truth(beta_json)
         if e_beta is None:
             source = "unknown"
+        elif lowest is None or beta < lowest:
+            # Below the smallest measured eigenvalue the table keeps the unresolved part
+            # of m0 - m_true in full, whatever beta is: an upper estimate, not a
+            # prediction (REVIEW-RESULT-1.md finding 4). It gives no note.
+            source = (f"upper estimate (beta below the smallest measured eigenvalue at "
+                      f"the truth, {lowest!r})")
     notes = {}
     for level in pr.READINGS:
         e_ref = ur.value_at(reference.rows, level, "control_error")[0]
-        notes[level] = (e_beta is not None and e_ref is not None
-                        and e_beta >= e_ref / BIAS_FACTOR)
+        notes[level] = (source in ("converged", "predicted") and e_beta is not None
+                        and e_ref is not None and e_beta >= e_ref / BIAS_FACTOR)
     return {"beta": beta, "E_beta": e_beta, "source": source, "bias_limited": notes}
 
 
