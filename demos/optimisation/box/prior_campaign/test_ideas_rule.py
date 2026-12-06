@@ -39,7 +39,7 @@ BETA_JSON = {"beta_c": 37.5, "beta_fixed": 1.0, "schedules": SCHEDULES, "bias": 
 BASE = {"R-B": "R-A22", "N-B": "N-L22-R", "G-B": "G-L22", "G-Bc": "G-L22", "R-C": "R-A22",
         "G-C": "G-L22", "G-CL": "G-L22", "R-L2-B": "R-L2", "A-5-1": "G-L22",
         "A-5-025": "G-L50", "A-1-5": "G-L22", "R-TU": "R-L2", "R-I": "R-L2",
-        "G-TU": "G-L22", "G-I": "G-L22"}
+        "G-TU": "G-L22", "G-I": "G-L22", "R-C-T": "R-A22", "G-C-T": "G-L22"}
 
 
 def make(name, base=None, beta_json=BETA_JSON):
@@ -55,7 +55,7 @@ def make(name, base=None, beta_json=BETA_JSON):
         record["surface"], record["alpha_u"] = spec["surface"], spec["alpha_u"]
     reg = spec["reg"]
     if reg is not None:
-        record.update(prior_mean="observed-average", reg_L=reg["reg_L"],
+        record.update(prior_mean=reg["mean"], reg_L=reg["reg_L"],
                       reg_beta=ir.planned_beta(spec, beta_json))
         if reg["schedule"]:
             schedule = beta_json["schedules"][reg["schedule"]]
@@ -318,7 +318,7 @@ def test_ideas_flags_equal_arms():
             assert float(value("--reg-beta")) == beta
             assert (float(value("--reg-L")) if value("--reg-L") else None) == reg["reg_L"]
         if reg is not None:
-            assert value("--prior-mean") == "observed-average"
+            assert value("--prior-mean") == reg["mean"]
         assert (value("--surface") or "free") == spec["surface"]
         assert float(value("--alpha-u") or 0.0) == spec["alpha_u"]
         for common in ("--wall-treatment", "--prior-wall-bc", "--save-control"):
@@ -339,3 +339,66 @@ def test_part_1_beta_json_gives_upper_estimates_at_beta_1():
     assert out["bias"]["G-B"]["source"].startswith("upper estimate")
     assert not any(out["bias"]["G-B"]["bias_limited"].values())
     assert out["bias"]["G-Bc"]["source"] == "predicted"
+
+
+# ---- DECISIONS item 34: the true-mean continuations and the lateral error ----
+
+def test_prior_mean_per_arm():
+    records = records_of(2)
+    assert records["G-C-T"]["prior_mean"] == "true-average"
+    assert ir.apply(2, records, E_FLOOR, BETA_JSON)["valid"]["G-C-T"]
+    records["G-C-T"]["prior_mean"] = "observed-average"
+    records["G-C"]["prior_mean"] = "true-average"
+    out = ir.apply(2, records, E_FLOOR, BETA_JSON)
+    assert any("prior_mean" in m for m in out["validity"]["G-C-T"])
+    assert any("prior_mean" in m for m in out["validity"]["G-C"])
+
+
+def test_true_mean_pairs_and_readings():
+    records = records_of(2)
+    readings = {"T-GN-R": real("T-GN-R"), "T-ROL": real("T-ROL"), "T-N-R": real("T-N-R")}
+    out = ir.apply(2, records, E_FLOOR, BETA_JSON, readings=readings)
+    for pair in (("R-C-T", "R-C"), ("G-C-T", "G-C"), ("R-C-T", "R-A22"),
+                 ("G-C-T", "G-L22")):
+        assert out["pairs"][pair]["verdict"] != "absent"
+    assert ("G-C-T", "T-GN-R") in out["readings"]
+    assert ("R-C-T", "T-ROL") in out["readings"]
+    assert out["final_stage_start"]["G-C-T"]["pooled_work"] is not None
+
+
+def with_lateral(record, factor):
+    for row in record["iterations"] + record.get("gradients", []):
+        row[ir.LATERAL] = row["control_error"] * factor
+    return record
+
+
+def test_lateral_reading():
+    records = records_of(2)
+    for name in ir.PARTS[2]["new"]:
+        with_lateral(records[name], 0.5)
+    with_lateral(records["G-C-T"], 0.1)
+    offline = {"G-L22": {"lateral": 0.02}, "G-C-T": {"lateral": 0.003}}
+    out = ir.apply(2, records, E_FLOOR, BETA_JSON, lateral_offline=offline)
+    values = out["lateral"]["values"]
+    assert values["G-C"]["rows"] and not values["G-L22"]["rows"]
+    assert values["G-L22"]["final_offline"] == 0.02
+    assert values["G-C-T"]["last"] == pytest.approx(
+        records["G-C-T"]["iterations"][-1]["control_error"] * 0.1)
+    pairs = out["lateral"]["pairs"]
+    # Both hold it per row: a class; the reused partner does not: no class.
+    assert pairs[("G-C-T", "G-C")]["verdict"] == "faster"
+    assert ("G-C-T", "G-L22") not in pairs
+    assert ("G-C-T", "R-L2") not in pairs
+    # The verdicts stay on E: the same as without the lateral field.
+    plain = ir.apply(2, records_of(2), E_FLOOR, BETA_JSON)
+    assert out["verdicts"] == plain["verdicts"]
+    text = ir.report(out)
+    assert "Lateral error (reading; verdicts stay on E)" in text
+    assert "lateral prior mean: G-C-T against G-C: faster" in text
+
+
+def test_has_lateral_needs_every_row():
+    record = with_lateral(records_of(2)["G-C"], 0.5)
+    assert ir.has_lateral(record)
+    record["iterations"][3].pop(ir.LATERAL)
+    assert not ir.has_lateral(record)

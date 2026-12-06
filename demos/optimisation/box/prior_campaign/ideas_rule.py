@@ -44,7 +44,16 @@ smallest measured eigenvalue at the truth,
 eigenvalue ``E_pred`` is an upper estimate (REVIEW-RESULT-1.md finding 4) and is printed
 as such; else unknown. A class at a reading level W carries the note "bias-limited" when
 a converged or predicted ``E_beta >= E_R-L2(W) / 2``: the arm cannot pass the ratio test
-at W even when it converges. An upper estimate gives no note. The continuation arms end at beta = 0; the rule prints E at the end of each
+at W even when it converges. An upper estimate gives no note.
+
+Lateral error (DECISIONS item 34). Every record from item 34 on holds, per row, the
+error of the lateral anomaly ``control_error_lateral``. The rule prints it beside E at
+the reading levels and at the last row, with the classes of ``path_rule.judge`` for the
+pairs and against R-L2 where both records hold it per row, and the value of the saved
+final control from ``lateral_error.py`` (``--lateral-json``). It is a reading: the
+verdicts stay on E. R-C-T and G-C-T (the true initial layer average as prior mean) pair
+with R-C and G-C (the effect of the mean) and with R-A22 and G-L22; the T runs are their
+fixed-beta readings. The continuation arms end at beta = 0; the rule prints E at the end of each
 stage.
 """
 
@@ -84,12 +93,12 @@ def _arm(part, family, optimiser, radius, cap, length=L22, hessian=None, tao=Non
             "reg": reg, "surface": surface, "alpha_u": alpha_u, "partner": partner}
 
 
-def _fixed(beta, reg_L=None):
-    return {"beta": beta, "reg_L": reg_L, "schedule": None}
+def _fixed(beta, reg_L=None, mean="observed-average"):
+    return {"beta": beta, "reg_L": reg_L, "schedule": None, "mean": mean}
 
 
-def _staged(name):
-    return {"beta": None, "reg_L": None, "schedule": name}
+def _staged(name, mean="observed-average"):
+    return {"beta": None, "reg_L": None, "schedule": name, "mean": mean}
 
 
 N_OPT = pr.N_OPTIONS
@@ -109,6 +118,11 @@ ARMS = {
                  reg=_staged("G-CL"), partner="G-C"),
     "R-L2-B": _arm(2, "R", "rol-lbfgs", pr.R_L2_RADIUS, 20, length=0.0,
                    reg=_fixed(BETA_FIXED, reg_L=L22), partner="R-L2"),
+    # DECISIONS item 34: the continuations with the true initial layer average.
+    "R-C-T": _arm(2, "R", "rol-lbfgs", 0.1, 20, reg=_staged("R-C", mean="true-average"),
+                  partner="R-C"),
+    "G-C-T": _arm(2, "G", "tao-bnls-riesz", 12.8, 100, hessian="gn", tao=N_OPT,
+                  reg=_staged("G-C", mean="true-average"), partner="G-C"),
     # Part 3: anisotropic A, the G-L22 settings (review R6).
     "A-5-1": _arm(3, "G", "tao-bnls-riesz", 12.8, 100, length=None, hessian="gn",
                   tao=N_OPT, length_h=0.5, length_v=0.1, partner="G-L22"),
@@ -128,7 +142,8 @@ ARMS = {
 }
 
 PARTS = {
-    2: {"new": ("R-B", "N-B", "G-B", "G-Bc", "R-C", "G-C", "G-CL", "R-L2-B"),
+    2: {"new": ("R-B", "N-B", "G-B", "G-Bc", "R-C", "G-C", "G-CL", "R-L2-B", "R-C-T",
+                "G-C-T"),
         "reused": ("R-L2", "R-A22", "N-L22-R", "G-L22")},
     3: {"new": ("A-5-1", "A-5-025", "A-1-5"), "reused": ("R-L2", "G-L22", "G-L50")},
     4: {"new": ("R-TU", "R-I", "G-TU", "G-I"), "reused": ("R-L2", "G-L22")},
@@ -143,7 +158,9 @@ PAIRS = {
         ("G-C", "G-B", "continuation"), ("R-C", "R-B", "continuation"),
         ("G-CL", "G-C", "L in the schedule"), ("G-B", "G-Bc", "beta"),
         ("G-B", "N-B", "method"), ("G-B", "R-B", "method"), ("G-C", "R-C", "method"),
-        ("R-L2-B", "R-B", "inner product")),
+        ("R-L2-B", "R-B", "inner product"),
+        ("R-C-T", "R-C", "prior mean"), ("G-C-T", "G-C", "prior mean"),
+        ("R-C-T", "R-A22", "term in J"), ("G-C-T", "G-L22", "term in J")),
     3: (("A-5-1", "G-L22", "anisotropy"), ("A-1-5", "G-L22", "anisotropy"),
         ("A-5-1", "G-L50", "vertical length"), ("A-5-025", "G-L50", "vertical length"),
         ("A-5-025", "A-5-1", "vertical length"), ("A-1-5", "A-5-1", "direction")),
@@ -154,7 +171,11 @@ PAIRS = {
 }
 
 # The readings of part 2 against the T runs (beta = 1, true raw layer average).
-T_READINGS = (("G-B", "T-GN-R"), ("G-Bc", "T-GN-R"), ("N-B", "T-N-R"), ("R-L2-B", "T-ROL"))
+# The T runs (beta 1, true raw mean) are also the fixed-beta readings of the true-mean
+# continuations (DECISIONS item 34).
+T_READINGS = (("G-B", "T-GN-R"), ("G-Bc", "T-GN-R"), ("N-B", "T-N-R"), ("R-L2-B", "T-ROL"),
+              ("G-C-T", "T-GN-R"), ("R-C-T", "T-ROL"))
+LATERAL = "control_error_lateral"
 
 
 class RuleError(Exception):
@@ -291,9 +312,9 @@ def validity(name, record, beta_json=None, tiny=False):
         messages.append(f"alpha_u is {record.get('alpha_u', 0.0)!r}")
     reg = spec["reg"]
     if reg is not None:
-        if record.get("prior_mean") != "observed-average":
-            messages.append(f"prior_mean is {record.get('prior_mean')!r}, the study needs "
-                            "'observed-average' (DECISIONS item 32)")
+        if record.get("prior_mean") != reg["mean"]:
+            messages.append(f"prior_mean is {record.get('prior_mean')!r}, the arm has "
+                            f"{reg['mean']!r} (DECISIONS items 32 and 34)")
         if record.get("reg_L") != reg["reg_L"]:
             messages.append(f"reg_L is {record.get('reg_L')!r}, the arm has {reg['reg_L']!r}")
         schedule = planned_schedule(spec, beta_json)
@@ -427,6 +448,41 @@ def final_stage_start(run, record):
     return {"record_work": own, "pooled_work": pooled}
 
 
+def has_lateral(record):
+    """Whether every iteration row holds the lateral error (records from DECISIONS 34 on)."""
+    rows = record.get("iterations") or []
+    return bool(rows) and all(LATERAL in row for row in rows)
+
+
+def lateral_reading(runs, records, part_pairs, offline=None):
+    """The lateral error beside E (a reading; verdicts stay on E).
+
+    Returns:
+        dict with ``values`` (by run: the lateral error at 100, 200, 400, 800 and at the
+        last row, from the rows when the record has them, and the offline value of the
+        saved final control when given) and ``pairs`` (the classes of
+        ``path_rule.judge`` with the lateral error as key, for the fixed pairs and
+        against R-L2 when both records hold it per row).
+    """
+    offline = offline or {}
+    values = {}
+    for name, run in runs.items():
+        entry = {"rows": has_lateral(records[name]), "final_offline": offline.get(name)}
+        if entry["rows"]:
+            entry["at"] = {w: ur.value_at(run.rows, w, LATERAL)[0] for w in pr.READINGS}
+            entry["last"] = run.rows[-1][LATERAL]
+        values[name] = entry
+    pairs = {}
+    candidates = [(n, pr.REFERENCE, "against R-L2") for n in runs if n != pr.REFERENCE]
+    candidates += [(f, s, kind) for f, s, kind in part_pairs]
+    for first, second, kind in candidates:
+        if first in runs and second in runs and values[first]["rows"] and values[second]["rows"]:
+            result = pr.judge(runs[first], runs[second], None, key=LATERAL)
+            pairs[(first, second)] = {"kind": kind, "verdict": result["verdict"],
+                                      "classes": result["classes"]}
+    return {"values": values, "pairs": pairs}
+
+
 def priced_runs(records, groups):
     """``Run`` objects priced within each group of names (dict: group -> names)."""
     runs, prices = {}, {}
@@ -455,7 +511,8 @@ def judge_pairs(part, runs, valid, e_floor):
     return out
 
 
-def apply(part, records, e_floor, beta_json=None, checks=None, readings=None):
+def apply(part, records, e_floor, beta_json=None, checks=None, readings=None,
+          lateral_offline=None):
     """The rule of one part.
 
     Args:
@@ -465,6 +522,8 @@ def apply(part, records, e_floor, beta_json=None, checks=None, readings=None):
         beta_json: the output of ``spectrum_rule.py`` (part 2), or None.
         checks: dict by arm of the messages of ``check_ideas.py records``, or None.
         readings: dict by name of records that are read only (the T runs), or None.
+        lateral_offline: dict by name of ``{"lateral": value}`` of the saved final
+            controls (``lateral_error.py``), or None.
 
     Returns:
         dict with every part of the result.
@@ -520,6 +579,9 @@ def apply(part, records, e_floor, beta_json=None, checks=None, readings=None):
         if family(name) == "G":
             out["notes"].setdefault(name, []).append("class at 200 not read (few rows)")
     out["pairs"] = judge_pairs(part, runs, valid, e_floor)
+    out["lateral"] = lateral_reading(
+        runs, records, PAIRS[part],
+        {n: v.get("lateral") for n, v in (lateral_offline or {}).items()})
     out["ranking"] = pr.ranking({n: runs[n] for n in records if n in valid}, e_floor)
     if part == 2:
         out["bias"] = {n: bias_reading(n, runs[n], records[n], reference, beta_json)
@@ -596,6 +658,21 @@ def report(out):
             f"{w:.0f}: {_fmt(a)} / {_fmt(b)}" for w, (a, b) in values.items()))
     if out["part"] == 3:
         lines.append(f"anisotropy helps: {out['anisotropy_helps']} {out['anisotropy_pairs']}")
+    lateral = out.get("lateral") or {"values": {}, "pairs": {}}
+    lines.append("Lateral error (reading; verdicts stay on E): at 200/400/800, last row, "
+                 "final control offline")
+    for name, v in lateral["values"].items():
+        if v["rows"]:
+            at = v["at"]
+            text = (f"{_fmt(at[200.0])} / {_fmt(at[400.0])} / {_fmt(at[800.0])}, "
+                    f"last {_fmt(v['last'])}")
+        else:
+            text = "no rows"
+        lines.append(f"  {name}: {text}; offline {_fmt(v['final_offline'])}")
+    for (first, second), result in lateral["pairs"].items():
+        c = result["classes"]
+        lines.append(f"  lateral {result['kind']}: {first} against {second}: {result['verdict']} "
+                     f"(C {c[200.0]} / {c[400.0]} / {c[800.0]})")
     return "\n".join(lines)
 
 
@@ -626,6 +703,9 @@ def main(argv=None):
     p.add_argument("--floor-json", required=True)
     p.add_argument("--beta-json", default=None)
     p.add_argument("--checks", default=None)
+    p.add_argument("--lateral-json", default=None,
+                   help="the output of lateral_error.py: the lateral error of the saved "
+                        "final control of each run")
     p.add_argument("--json", default=None)
     args = p.parse_args(argv)
     records = parse_runs(args.run)
@@ -634,7 +714,8 @@ def main(argv=None):
     checks = None
     if args.checks:
         checks = {arm: entry.get("failures", []) for arm, entry in load(args.checks).items()}
-    out = apply(args.part, records, e_floor, beta_json, checks, parse_runs(args.reading))
+    out = apply(args.part, records, e_floor, beta_json, checks, parse_runs(args.reading),
+                load(args.lateral_json) if args.lateral_json else None)
     print(report(out))
     if args.json:
         with open(args.json, "w") as f:

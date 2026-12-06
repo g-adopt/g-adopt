@@ -20,6 +20,7 @@ Usage (Firedrake, in the gate jobs on Gadi):
     python check_ideas.py twin STATE                                 (V1)
     python check_ideas.py replay TINY                                (V2, R4)
     python check_ideas.py share STATE                                (V3)
+    python check_ideas.py lateral TINY                               (W8)
 
 ``records`` applies ``ideas_rule.validity`` and reads what each run used, with the
 checks of ``check_path.py`` (the view after the run, every Krylov solve, the ROL table,
@@ -94,6 +95,10 @@ def check_run(arm, record, view, log, beta_json=None, tiny=False):
     if deviation != 0.0:
         failures.append(f"largest wall deviation {deviation!r}, the walls are pinned")
     failures += metric_failures(arm, record)
+    # Only the part-2 records come from the code of DECISIONS item 34; parts 3 and 4
+    # ran before it and hold no lateral error.
+    if spec["part"] == 2 and not ir.has_lateral(record):
+        failures.append(f"a row without {ir.LATERAL} (DECISIONS item 34)")
     if record.get("peak_rss_kb") is None:
         failures.append("no peak_rss_kb in the record")
     else:
@@ -699,6 +704,34 @@ def replay(state, window=5):
     return ok
 
 
+def lateral(state, window=5):
+    """W8: the lateral error of three controls, against what it must give.
+
+    The pinned projection of the truth is close to the truth (below a fifth of the
+    first guess); the true layer average has almost no lateral anomaly, so its error is
+    near 1; the field is in the rows of a record of this code (checked in W6).
+    """
+    _box()
+    from pyadjoint import stop_annotating
+    import spectrum as sp
+    problem = _build(state, window)
+    with stop_annotating():
+        first = problem.control.tape_value()
+        values = {"first guess": problem.control_error_lateral(first),
+                  "pinned truth": problem.control_error_lateral(sp.pinned_truth(problem)),
+                  "true layer average": problem.control_error_lateral(
+                      problem.prior_mean("true-average"))}
+        e = {"first guess": float(problem.control_error(first))}
+    print(f"info  lateral errors {values}; E of the first guess {e['first guess']:.4g}")
+    ok = _say(values["pinned truth"] < values["first guess"] / 5,
+              "W8 lateral error of the pinned truth below a fifth of the first guess",
+              values["pinned truth"], values["first guess"] / 5)
+    ok &= _say(abs(values["true layer average"] - 1.0) < 0.2,
+               "W8 lateral error of the true layer average near 1",
+               values["true layer average"], (0.8, 1.2))
+    return ok
+
+
 def share(state, window=80):
     """V3: the velocity share of J and of the gradient at the first guess (TU)."""
     _box()
@@ -764,7 +797,7 @@ def main(argv=None):
     q = sub.add_parser("memory-stages")
     q.add_argument("record")
     for name in ("dense-spectrum", "first-pass-L", "wrapper", "rol-wrapper-gradient",
-                 "m0", "aniso", "twin", "replay", "share"):
+                 "m0", "aniso", "twin", "replay", "share", "lateral"):
         q = sub.add_parser(name)
         q.add_argument("state")
         q.add_argument("--json", default=None)
@@ -811,7 +844,8 @@ def main(argv=None):
                 "aniso": lambda a: aniso_checks(a.state),
                 "twin": lambda a: twin(a.state),
                 "replay": lambda a: replay(a.state),
-                "share": lambda a: share(a.state)}[args.command]
+                "share": lambda a: share(a.state),
+                "lateral": lambda a: lateral(a.state)}[args.command]
     return 0 if function(args) else 1
 
 

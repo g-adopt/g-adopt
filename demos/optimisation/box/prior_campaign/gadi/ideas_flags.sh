@@ -27,14 +27,16 @@ GN=(--optimiser tao-bnls-riesz --tao-opt tao_bnk_imax=0 --hessian gn --krylov-ma
 NEWTON=(--optimiser tao-bnls-riesz --tao-opt tao_bnk_imax=0 --hessian full
         --krylov-max-it 100 --initial-radius 12.8)
 MEAN=(--prior-mean observed-average)
+# DECISIONS item 34: the true initial layer average with the wall values.
+TRUE_MEAN=(--prior-mean true-average)
 
-IDEAS_ARMS_2=(R-B R-C R-L2-B N-B G-B G-Bc G-C G-CL)
+IDEAS_ARMS_2=(R-B R-C R-L2-B N-B G-B G-Bc G-C G-CL R-C-T G-C-T)
 IDEAS_ARMS_3=(A-5-1 A-5-025 A-1-5)
 IDEAS_ARMS_4=(R-TU R-I G-TU G-I)
 
 ideas_args() {
     # $1: the arm. Prints its flags, one per line.
-    local need_json=(R-C G-C G-CL)
+    local need_json=(R-C G-C G-CL R-C-T G-C-T)
     case " ${need_json[*]} " in
     *" $1 "*)
         if [ -z "${BETA_JSON:-}" ]; then
@@ -64,6 +66,11 @@ ideas_args() {
                  --continuation "$BETA_JSON" --schedule G-C "${MEAN[@]}" ;;
     G-CL)    printf '%s\n' "${COMMON[@]}" "${GN[@]}" "${PINNED[@]}" --prior-L 0.5 \
                  --continuation "$BETA_JSON" --schedule G-CL "${MEAN[@]}" ;;
+    R-C-T)   printf '%s\n' "${COMMON[@]}" "${ROLA[@]}" "${PINNED[@]}" --prior-L "$L22" \
+                 --initial-radius 0.1 --continuation "$BETA_JSON" --schedule R-C \
+                 "${TRUE_MEAN[@]}" ;;
+    G-C-T)   printf '%s\n' "${COMMON[@]}" "${GN[@]}" "${PINNED[@]}" --prior-L "$L22" \
+                 --continuation "$BETA_JSON" --schedule G-C "${TRUE_MEAN[@]}" ;;
     A-5-1)   printf '%s\n' "${COMMON[@]}" "${GN[@]}" "${PINNED[@]}" --prior-L-h 0.5 \
                  --prior-L-v 0.1 ;;
     A-5-025) printf '%s\n' "${COMMON[@]}" "${GN[@]}" "${PINNED[@]}" --prior-L-h 0.5 \

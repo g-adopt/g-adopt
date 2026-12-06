@@ -15,7 +15,8 @@
 #   tests and Gauss-Newton plus the term, W2 and W2b the wrapper against the taped
 #   T-run objective, W3 a rejected ROL step and ROL's gradient, W4 the stage ends,
 #   W5 the observed mean, W6 every arm on the tiny state, W7 two stages at 64 cells
-#   and the memory after them (needs BETA_JSON, the beta.json of part 1).
+#   and the memory after them (needs BETA_JSON, the beta.json of part 1), W8 the
+#   lateral error of three controls (DECISIONS item 34).
 # Part 3: A1 to A3 the anisotropic metric, the three arms on the tiny state, A-5-1 at
 #   64 cells for 2 iterations.
 # Part 4: V1 the twin with imposed velocities, V2 Taylor tests and replays of both new
@@ -166,6 +167,7 @@ case $PART in
         w2b-wrapper.json --tolerances 1e-8 1e-6 1e-4
     part w3b-rol-gradient python3 "$JOBS/check_ideas.py" rol-wrapper-gradient "$TINY"
     part w5-m0 python3 "$JOBS/check_ideas.py" m0 "$GN_REFERENCE"
+    part w8-lateral python3 "$JOBS/check_ideas.py" lateral "$TINY"
     # The schedules of the tiny runs: the fallback values of spectrum_rule.py.
     part tiny-beta python3 "$JOBS/spectrum_rule.py" --json tiny-beta.json
     TINY_BETA_C=$(python3 -c 'import json, sys; print(repr(json.load(open(sys.argv[1]))["beta_c"]))' tiny-beta.json)

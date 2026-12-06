@@ -26,7 +26,7 @@ def real_run(arm):
 def new_record(name, base):
     record = t.make(name, base=base)
     record["peak_rss_kb"] = 3_000_000
-    return record
+    return t.with_lateral(record, 0.5)
 
 
 def test_check_run_passes_on_a_valid_gauss_newton_arm():
@@ -43,6 +43,7 @@ def test_check_run_passes_on_a_valid_rol_arm():
 
 @pytest.mark.parametrize("change, text", [
     (lambda r: r.pop("peak_rss_kb"), "peak_rss_kb"),
+    (lambda r: r["iterations"][1].pop("control_error_lateral"), "control_error_lateral"),
     (lambda r: r["prior"].update(form_c_s=1e-3), "form_c_s"),
     (lambda r: r["gradients"][2].update(wall_max_dev_top=1e-3), "wall deviation"),
     (lambda r: r.update(stop_reason=""), "cut by the wall limit"),
@@ -172,3 +173,11 @@ def test_records_command(tmp_path):
     assert ci.main(["records", str(tmp_path), "--part", "2", "--arms", "G-B",
                     "--beta-json", str(beta), "--json", str(out)]) == 0
     assert json.loads(out.read_text())["G-B"]["failures"] == []
+
+
+def test_parts_3_and_4_need_no_lateral_error():
+    _, view, log = real_run("G-L22")
+    record = t.make("G-TU", base="G-L22")
+    record["peak_rss_kb"] = 3_000_000
+    result = ci.check_run("G-TU", record, view, log, t.BETA_JSON)
+    assert not any("control_error_lateral" in f for f in result["failures"])
