@@ -815,8 +815,15 @@ class StokesSolver(StokesSolverBase):
         # an equation option, so it is consumed here rather than in fs_options
         if params_fs.pop("auto_volume_multiplier", False):
             self.auto_volume_multiplier.add(bc_id)
-            # The multiplier is created if not supplied by the user
-            fs_options.setdefault("volume_multiplier", fd.Constant(0.0))
+            # The multiplier is created if not supplied by the user, and the update
+            # before each solve assigns into it, so a supplied one must be assignable
+            multiplier = fs_options.setdefault("volume_multiplier", fd.Constant(0.0))
+            if not isinstance(multiplier, fd.Constant):
+                raise TypeError(
+                    f"auto_volume_multiplier updates the volume multiplier of boundary "
+                    f"{bc_id!r} before each solve, so it must be a firedrake.Constant, "
+                    f"not {type(multiplier).__name__}"
+                )
         self.free_surface_options[bc_id] = fs_options
 
         normal_stress, buoyancy = self.approximation.free_surface_terms(

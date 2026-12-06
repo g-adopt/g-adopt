@@ -24,6 +24,10 @@ boundary condition parameters:
   The deflection entering the exact normal is the theta-midpoint of the ongoing and old
   deflections in the default (manual) time discretisation, or the stage deflection that
   Irksome's machinery substitutes for the ongoing solution under `use_irksome`.
+  `StokesSolver` discretises the free surface itself and therefore states
+  `use_irksome=False` on the equations it assembles; a Stokes solve driven by an Irksome
+  time stepper sets the attribute to True, which leaves the substitution of the stage
+  deflection to Irksome.
 
 - `volume_multiplier`: Add a uniform correction to the surface's normal speed, i.e.
   $d\eta/dt \mathrel{-}= vm$ for a multiplier $vm$. For a closed domain, evaluating
@@ -36,9 +40,10 @@ boundary condition parameters:
 
 - `auto_volume_multiplier`: Consumed by `StokesSolver` rather than by the equation:
   request the `volume_multiplier` to be auto-updated before each solve, with the
-  closed-domain value above computed from the previous state's fields. A multiplier
-  `Constant` is created if none is supplied. For open or periodic domains, pass
-  `volume_multiplier` alone and update it manually.
+  closed-domain value above computed from the previous state's fields. The update
+  assigns into the multiplier, so a supplied one must be a `Constant`, and one is
+  created if none is supplied. For open or periodic domains, pass `volume_multiplier`
+  alone and update it manually.
 
 Note that the normal stress applied at the free surface remains evaluated with the
 reference normal in either case; accounting for the tilt of the surface there is a
@@ -94,6 +99,9 @@ def free_surface_normal(deflection: Expr, reference_normal: Expr) -> Operator:
     )
     normal = reference_normal - tangential_gradient
 
+    # The projection removes only the component of the gradient along the reference
+    # normal, which the normal keeps: `|normal|` is therefore at least one, and the
+    # normalisation below cannot divide by zero whatever the slope
     return normal / fd.sqrt(fd.dot(normal, normal))
 
 
