@@ -25,12 +25,14 @@ from ufl.indexed import Indexed
 
 from .equations import Equation
 from .scalar_equation import mass_term
-from .solver_options_manager import SolverConfigurationMixin
+from .solver_options_manager import ConfigType, SolverConfigurationMixin
 from .time_stepper import eSSPRKs3p3, eSSPRKs10p3
 from .transport_solver import GenericTransportSolver
 from .utility import (
+    INFO,
     CombinedSurfaceMeasure,
     is_cartesian,
+    log,
     node_coordinates,
     vertical_component,
 )
@@ -59,6 +61,9 @@ reini_params_default = {
 }
 solver_params_default = {
     "adv": {"pc_type": "bjacobi", "sub_pc_type": "ilu"},
+    # The gradient solve inverts a mass matrix, which Firedrake sends to a direct
+    # solver of its own choosing unless the caller states otherwise here
+    "grad": {},
     "reini": {"pc_type": "bjacobi", "sub_pc_type": "ilu"},
 }
 
@@ -79,8 +84,8 @@ def interface_thickness(
     UFL's `MinCellEdgeLength` can be used to recover locally the minimum edge length.
     This class, however, is not compatible with extruded meshes or meshes for which the
     polynomial degree of the coordinate function space exceeds 1. As a result, the
-    default strategy implemented here is to approximate the local minimum edge length
-    as the quotient of the `cell_sizes` mesh attribute and the square root of the mesh's
+    default strategy implemented here is to approximate the local minimum edge length as
+    the quotient of the `cell_sizes` mesh attribute and the square root of the mesh's
     geometric dimension. If dealing with a compatible mesh, `MinCellEdgeLength` can be
     used instead by providing a value of `True` for the `min_cell_edge_length` argument.
     The local minimum edge length is then multiplied by a scaling factor, with a default
@@ -147,8 +152,8 @@ def assign_level_set_values(
     which the interface can be described by a plane curve, a polygonal chain (open or
     closed), or a circle. In these cases, a mathematical description of the latter
     geometrical objects is sufficient to generate the interface. For more complex
-    objects, users should set up their own geometrical representation via `Shapely`
-    and provide it to this function.
+    objects, users should set up their own geometrical representation via `Shapely` and
+    provide it to this function.
 
     Currently implemented base scenarios to generate the signed-distance function:
     - The material interface is a plane curve described by a parametric equation of the
@@ -229,7 +234,8 @@ def assign_level_set_values(
     ) -> list[tuple[float, float]]:
         """Material interface defined by a rectangle.
 
-        Edges are aligned with Cartesian directions and do not overlap domain boundaries.
+        Edges are aligned with Cartesian directions and do not overlap domain
+        boundaries.
 
         Args:
           ref_vertex_coords:
@@ -308,16 +314,16 @@ def assign_level_set_values(
             if interface.is_closed:
                 if boundary_coordinates is not None:
                     raise ValueError(
-                        "'boundary_coordinates' must be omitted when the provided curve "
-                        "is closed"
+                        "'boundary_coordinates' must be omitted when the provided "
+                        "curve is closed"
                     )
 
                 signed_distance = sgn_dist_closed_itf(sl.Polygon(interface), level_set)
             else:
                 if boundary_coordinates is None:
                     raise ValueError(
-                        "'boundary_coordinates' must be supplied when the provided curve "
-                        "is open"
+                        "'boundary_coordinates' must be supplied when the provided "
+                        "curve is open"
                     )
 
                 enclosed_side = sl.Polygon(
@@ -448,6 +454,7 @@ class LevelSetSolver(SolverConfigurationMixin):
         *,
         adv_kwargs: dict[str, Any] | None = None,
         reini_kwargs: dict[str, Any] | None = None,
+        solver_parameters_extra: ConfigType | None = None,
     ) -> None:
         """Initialises the solver instance.
 
@@ -478,6 +485,9 @@ class LevelSetSolver(SolverConfigurationMixin):
             A dictionary with parameters used to set up advection
           reini_kwargs:
             A dictionary with parameters used to set up reinitialisation
+          solver_parameters_extra:
+            A dictionary of solver parameters added on top of the defaults, keyed by
+            `adv`, `grad`, or `reini`
         """
         self.solution = level_set
         self.solution_old = fd.Function(self.solution)
@@ -485,8 +495,6 @@ class LevelSetSolver(SolverConfigurationMixin):
         self.mesh = self.solution.ufl_domain()
         self.advection = False
         self.reinitialisation = False
-
-        self.set_gradient_solver()
 
         solver_extra = {}
         if isinstance(adv_kwargs, dict):
@@ -510,8 +518,12 @@ class LevelSetSolver(SolverConfigurationMixin):
         if not any([self.advection, self.reinitialisation]):
             raise ValueError("Advection or reinitialisation must be initialised")
 
+        # The gradient solver reads its parameters from the configuration, so the
+        # configuration is complete before it is built
         self.add_to_solver_config(solver_params_default)
         self.add_to_solver_config(solver_extra)
+        self.add_to_solver_config(solver_parameters_extra)
+        self.set_gradient_solver()
         self.register_update_callback(self.set_up_solvers)
         self.set_up_solvers()
 
@@ -550,7 +562,9 @@ class LevelSetSolver(SolverConfigurationMixin):
         """Constructs a solver to determine the level-set gradient.
 
         The weak form is derived through integration by parts and includes a term
-        accounting for boundary flux.
+        accounting for boundary flux. The solve inverts a mass matrix, which the `grad`
+        key of the configuration decides how to factorise, since Firedrake otherwise
+        sends it to the direct solver it defaults to.
         """
         grad_name = "Level-set gradient"
         if number_match := re.search(r"\s#\d+$", self.solution.name()):
@@ -580,7 +594,9 @@ class LevelSetSolver(SolverConfigurationMixin):
         problem = fd.LinearVariationalProblem(
             bilinear_form, linear_form, self.solution_grad
         )
-        self.gradient_solver = fd.LinearVariationalSolver(problem)
+        self.gradient_solver = fd.LinearVariationalSolver(
+            problem, solver_parameters=self.solver_parameters["grad"]
+        )
 
     def set_up_solvers(self) -> None:
         """Sets up time integrators for advection and reinitialisation as required."""
@@ -646,7 +662,16 @@ class LevelSetSolver(SolverConfigurationMixin):
             A boolean to disable the advection solve.
           disable_reinitialisation:
             A boolean to disable the reinitialisation solve.
+
+        Note:
+            The solve names the level set in the log, at the level `GADOPT_LOGLEVEL`
+            enables, since neither the advection nor the reinitialisation solver prints
+            anything of its own: the name states which field a run was evolving when
+            something interrupts it.
         """
+        # Absent from the solvers below, the name is the only trace of this stage
+        log(self.solution.name(), level=INFO)
+
         apply_reinitialisation = self.reinitialisation and not disable_reinitialisation
 
         if self.advection and not disable_advection:
