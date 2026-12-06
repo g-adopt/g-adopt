@@ -45,6 +45,8 @@ The run outputs are not in git.
 | `test_ideas_rule.py` | Tests of `ideas_rule.py` on records built from the real path-study and T-run records. Not part of CI. |
 | `check_ideas.py` | The checks of the second box study: what each run used, the stage, memory and tolerance checks; with Firedrake, the gate checks of the four parts. |
 | `test_check_ideas.py` | Tests of the pure-Python parts of `check_ideas.py`. Not part of CI. |
+| `lateral_error.py` | The lateral error of the saved final control of finished runs (DECISIONS item 34), for `ideas_rule.py --lateral-json`. Firedrake; `gadi/lateral.pbs`. |
+| `test_lateral_error.py` | Tests of the node matching of `lateral_error.py`. Not part of CI. |
 | `gadi/` | The job scripts of the Gauss-Newton box runs, the path study and the second box study on Gadi; see `gadi/README.md`. |
 
 ## Locations

@@ -129,6 +129,7 @@ path-study records stay on `/scratch/nm03`. Every job requests
 | `spectrum.pbs` | One spectrum job of part 1 (`STEP=first` or `second`). 12 GB, 5 h. |
 | `inverse_ideas.pbs` | One run with the arguments of `<run directory>/args`. 12 GB, 24 h. |
 | `submit_ideas.sh` | Phases `gates <part>`, `spectrum`, `runs <part>`. Runs on a Gadi login node. |
+| `lateral.pbs` | `lateral_error.py` on the saved final controls named in `RUNS` (`NAME=DIR ...`). 12 GB, 1 h. |
 
 Procedure:
 

@@ -1,0 +1,28 @@
+#!/bin/bash
+# The lateral error of the saved final controls of finished runs (DECISIONS item 34):
+# lateral_error.py on the 64-cell reference state.
+#
+# Usage:
+#   qsub -v CODE=<code copy>,OUT=<directory>,ENV_FILE=<file>,RUNS="<NAME=DIR> ..." \
+#        -o <directory>/pbs.log lateral.pbs
+#
+# One taping of the problem and a few assemblies per run: well below 1 h.
+#PBS -P au88
+#PBS -q normal
+#PBS -l ncpus=1,mem=12GB,walltime=01:00:00,jobfs=16GB
+#PBS -l storage=gdata/nm03+scratch/nm03+scratch/q97+gdata/fp50
+#PBS -l wd
+#PBS -j oe
+#PBS -N ni-lateral
+set -uo pipefail
+source "$CODE/demos/optimisation/box/prior_campaign/gadi/ideas_env.sh"
+record_provenance "$OUT"
+cd "$OUT"
+ARGS=()
+for run in $RUNS; do
+    ARGS+=(--run "$run")
+done
+python3 "$JOBS/lateral_error.py" "$GN_REFERENCE" "${ARGS[@]}" --json lateral.json
+status=$?
+echo "### done $(date -u +%Y-%m-%dT%H:%M:%SZ), exit status $status"
+exit $status
