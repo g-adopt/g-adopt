@@ -32,7 +32,7 @@
 # 12 GB bills 3 cores (6 SU per hour); 8 h is the limit (part 2 expects about 5 h).
 #PBS -P au88
 #PBS -q normal
-#PBS -l ncpus=1,mem=12GB,walltime=08:00:00,jobfs=10GB
+#PBS -l ncpus=1,mem=12GB,walltime=08:00:00,jobfs=16GB
 #PBS -l storage=gdata/nm03+scratch/nm03+scratch/q97+gdata/fp50
 #PBS -l wd
 #PBS -j oe

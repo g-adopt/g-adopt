@@ -10,7 +10,7 @@
 # 5 h is the limit (the full Hessian costs 101 s a product).
 #PBS -P au88
 #PBS -q normal
-#PBS -l ncpus=1,mem=12GB,walltime=05:00:00,jobfs=10GB
+#PBS -l ncpus=1,mem=12GB,walltime=05:00:00,jobfs=16GB
 #PBS -l storage=gdata/nm03+scratch/nm03+scratch/q97+gdata/fp50
 #PBS -l wd
 #PBS -j oe

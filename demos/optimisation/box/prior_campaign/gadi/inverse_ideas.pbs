@@ -14,11 +14,12 @@
 #   qsub -v CODE=<code copy>,OUT=<run directory>,ENV_FILE=<file> -N <name> \
 #        -o <run directory>/pbs.log inverse_ideas.pbs
 #
+# jobfs 16GB holds the image copies of the jobfs environment file (5.8 GB) and the caches.
 # 12 GB bills 3 cores, 6 SU per hour on normal. The longest run of the path study took
 # 14.7 h; 24 h is the limit.
 #PBS -P au88
 #PBS -q normal
-#PBS -l ncpus=1,mem=12GB,walltime=24:00:00,jobfs=10GB
+#PBS -l ncpus=1,mem=12GB,walltime=24:00:00,jobfs=16GB
 #PBS -l storage=gdata/nm03+scratch/nm03+scratch/q97+gdata/fp50
 #PBS -l wd
 #PBS -j oe
