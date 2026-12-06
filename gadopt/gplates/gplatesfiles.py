@@ -4,6 +4,7 @@ import urllib.request
 from urllib.error import URLError
 import zipfile
 from io import BytesIO
+from mpi4py import MPI
 
 ReconstructionMetadataType = Mapping[str, Mapping[str, str | Mapping[str, str | Sequence[str]]]]
 
@@ -147,7 +148,9 @@ def download_reconstruction(reconstruction: str, base_path: Path) -> None:
         )
 
 
-def check_and_get_absolute_paths(base_path: Path, reconstruction: str) -> dict[str, list[str]]:
+def check_and_get_absolute_paths(
+    base_path: Path, reconstruction: str, *, comm: MPI.Comm = MPI.COMM_WORLD
+) -> dict[str, list[str]]:
     """Checks that a reconstruction exists or downloads it
 
     If an object exists in base_path with the directory name expected by the provided
@@ -159,6 +162,7 @@ def check_and_get_absolute_paths(base_path: Path, reconstruction: str) -> dict[s
     Args:
         base_path: Top-level directory to extract the reconstruction
         reconstruction: Name of the reconstruction
+        comm: MPI communicator on which to test for reconstruction existence. Defaults to MPI_COMM_WORLD
 
     Raises:
         PermissionError: Attempted to download to a directory without write permissions
@@ -177,42 +181,64 @@ def check_and_get_absolute_paths(base_path: Path, reconstruction: str) -> dict[s
         else:
             return [value]
 
-    # Is the directory already there?
-    if not base_path.exists():
+    # If MPI rank 0 cannot see the reconstructions directory, have it attempt
+    # to download it based on the information in the reconstructions dict
+    stored_exc = None
+    exc_msg = None
+    if not base_path.exists() and comm.rank == 0:
         # Make sure the top-level directory is there
         try:
             base_path.parent.mkdir(parents=True, exist_ok=True)
-        except PermissionError:
-            # Re-raise with a more useful message
-            raise PermissionError(
-                f"Extraction directory {base_path.parent} does not exist and you do not have permission to create it."
-            )
-        # Is there a zipfile present that we can extract? Try base_path/<directory>.zip
-        # and if a URL has been provided, base_path/<url path basename>
-        possible_zip_files = [base_path.with_suffix(".zip")]
-        url = reconstructions[reconstruction].get("url")
-        if url is not None:
-            possible_zip_files.append(base_path / Path(url.split('?')[0]).name)
-        for zippath in possible_zip_files:
-            if zippath.exists():
-                try:
-                    extract_zip_reconstruction(zippath, base_path.parent)
-                except zipfile.BadZipFile:
-                    # The zipfile wasn't a zipfile
-                    download_reconstruction(reconstruction, base_path)
-                except PermissionError:
-                    raise PermissionError(f"No write permission on directory {base_path.parent}, cannot extract reconstruction.")
-                else:
-                    # The zipfile extracted successfully but didn't contain the directory
-                    # we needed
-                    if not base_path.exists():
+        except PermissionError as e:
+            # Hold on to the exception and raise it after the MPI barrier
+            stored_exc = e
+            exc_msg = f"Extraction directory {base_path.parent} does not exist and you do not have permission to create it."
+
+        if stored_exc is None:
+            # Is there a zipfile present that we can extract? Try base_path/<directory>.zip
+            # and if a URL has been provided, base_path/<url path basename>
+            possible_zip_files = [base_path.with_suffix(".zip")]
+            url = reconstructions[reconstruction].get("url")
+            if url is not None:
+                possible_zip_files.append(base_path / Path(url.split('?')[0]).name)
+            for zippath in possible_zip_files:
+                if zippath.exists():
+                    try:
+                        extract_zip_reconstruction(zippath, base_path.parent)
+                    except zipfile.BadZipFile:
+                        # The zipfile wasn't a zipfile
                         download_reconstruction(reconstruction, base_path)
-                break
-        else:
-            download_reconstruction(reconstruction, base_path)
+                    # Hold on to the exception and raise it after the MPI barrier
+                    except PermissionError as e:
+                        stored_exc = e
+                        exc_msg = f"No write permission on directory {base_path.parent}, cannot extract reconstruction."
+                    else:
+                        # The zipfile extracted successfully but didn't contain the directory
+                        # we needed
+                        if not base_path.exists():
+                            download_reconstruction(reconstruction, base_path)
+                    break
+            else:
+                try:
+                    download_reconstruction(reconstruction, base_path)
+                # Hold on to the exception and raise it after the MPI barrier
+                except MissingReconstructionException as e:
+                    stored_exc = e
+                except PermissionError as e:
+                    stored_exc = e
+
+    # Wait for rank 0 to complete the check/download/unzip process
+    comm.Barrier()
+
+    # Raise any stored exception
+    if stored_exc is not None:
+        if exc_msg is not None:
+            stored_exc.add_note(exc_msg)
+        raise stored_exc
 
     filenames = reconstructions[reconstruction]["plate_files"]
-    # Check if all files are present
+    # Check if all files are present on all ranks. Note that this will raise an exception if the
+    # reconstructions have been downloaded to a node-local filesystem on a multi-node job.
     if not base_path.exists():
         raise MissingReconstructionException(
             reconstruction,
@@ -240,12 +266,15 @@ def check_and_get_absolute_paths(base_path: Path, reconstruction: str) -> dict[s
     }
 
 
-def ensure_reconstruction(reconstruction: str, base_path: str | Path) -> dict[str, list[str]]:
+def ensure_reconstruction(
+    reconstruction: str, base_path: str | Path, *, comm: MPI.Comm = MPI.COMM_WORLD
+) -> dict[str, list[str]]:
     """User entrypoint for reconstruction gathering
 
     Args:
         base_path: Top-level directory to extract the reconstruction
         reconstruction: Name of the reconstruction
+        comm: MPI communicator on which to test for reconstruction existence. Defaults to MPI_COMM_WORLD
 
     Raises:
         ValueError: Invalid reconstruction passed
@@ -258,4 +287,4 @@ def ensure_reconstruction(reconstruction: str, base_path: str | Path) -> dict[st
 
     base_path = Path(base_path) / reconstructions[reconstruction]["directory"]
 
-    return check_and_get_absolute_paths(base_path, reconstruction)
+    return check_and_get_absolute_paths(base_path, reconstruction, comm=comm)
