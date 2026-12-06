@@ -402,3 +402,6 @@ def test_has_lateral_needs_every_row():
     assert ir.has_lateral(record)
     record["iterations"][3].pop(ir.LATERAL)
     assert not ir.has_lateral(record)
+    record = with_lateral(records_of(2)["G-C"], 0.5)
+    record["iterations"][2][ir.LATERAL] = None
+    assert not ir.has_lateral(record)

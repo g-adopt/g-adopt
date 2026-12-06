@@ -451,7 +451,8 @@ def final_stage_start(run, record):
 def has_lateral(record):
     """Whether every iteration row holds the lateral error (records from DECISIONS 34 on)."""
     rows = record.get("iterations") or []
-    return bool(rows) and all(LATERAL in row for row in rows)
+    # A row with None is a reading that failed (problem.py stores None and logs it).
+    return bool(rows) and all(row.get(LATERAL) is not None for row in rows)
 
 
 def lateral_reading(runs, records, part_pairs, offline=None):

@@ -170,6 +170,15 @@ class InverseProblem:
         averager.extrapolate_layer_average(out, averager.get_layer_average(T))
         return out
 
+    def _lateral_or_none(self, m):
+        """``control_error_lateral``, or None with a log line if it fails: a reading must
+        never end a run."""
+        try:
+            return self.control_error_lateral(m)
+        except Exception as error:  # noqa: BLE001 -- see the docstring
+            log(f"control_error_lateral failed: {type(error).__name__}: {error}")
+            return None
+
     def control_error_lateral(self, m=None):
         """Relative L2 error of the lateral anomaly of a control (DECISIONS item 34).
 
@@ -345,7 +354,7 @@ class InverseProblem:
             "initial_misfit": self.initial_misfit(m),
             "final_misfit": self.final_misfit(),
             "control_error": float(self.control_error(m)),
-            "control_error_lateral": self.control_error_lateral(m),
+            "control_error_lateral": self._lateral_or_none(m),
             "relative_final_misfit": self.relative_final_misfit(),
         }
         out.update(self.wall_measures(m))
