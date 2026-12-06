@@ -20,7 +20,7 @@ Usage (Firedrake, in the gate jobs on Gadi):
     python check_ideas.py twin STATE                                 (V1)
     python check_ideas.py replay TINY                                (V2, R4)
     python check_ideas.py share STATE                                (V3)
-    python check_ideas.py lateral TINY                               (W8)
+    python check_ideas.py lateral STATE                              (W8)
 
 ``records`` applies ``ideas_rule.validity`` and reads what each run used, with the
 checks of ``check_path.py`` (the view after the run, every Krylov solve, the ROL table,
@@ -704,7 +704,7 @@ def replay(state, window=5):
     return ok
 
 
-def lateral(state, window=5):
+def lateral(state, window=80):
     """W8: the lateral error of three controls, against what it must give.
 
     The pinned projection of the truth is close to the truth (below a fifth of the

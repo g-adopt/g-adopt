@@ -167,7 +167,7 @@ case $PART in
         w2b-wrapper.json --tolerances 1e-8 1e-6 1e-4
     part w3b-rol-gradient python3 "$JOBS/check_ideas.py" rol-wrapper-gradient "$TINY"
     part w5-m0 python3 "$JOBS/check_ideas.py" m0 "$GN_REFERENCE"
-    part w8-lateral python3 "$JOBS/check_ideas.py" lateral "$TINY"
+    part w8-lateral python3 "$JOBS/check_ideas.py" lateral "$GN_REFERENCE"
     # The schedules of the tiny runs: the fallback values of spectrum_rule.py.
     part tiny-beta python3 "$JOBS/spectrum_rule.py" --json tiny-beta.json
     TINY_BETA_C=$(python3 -c 'import json, sys; print(repr(json.load(open(sys.argv[1]))["beta_c"]))' tiny-beta.json)
