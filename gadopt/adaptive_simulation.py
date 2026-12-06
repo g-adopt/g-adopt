@@ -16,21 +16,26 @@ import firedrake as fd
 from animate.adapt import adapt
 from animate.metric import RiemannianMetric
 from mpi4py import MPI
+from ufl.core.expr import Expr
 from ufl.indexed import Indexed
 
+from .diagnostics import clear_ts_caches
 from .utility import function_name, log
+
+_CHECKPOINT_STATE = "gadopt_state"
+"""Prefix of the attributes recording the state a restart resumes from."""
 
 
 class AdaptiveSimulation(abc.ABC):
     """Base class for a time-stepped simulation on an adaptively refined mesh.
 
     Subclasses provide the physics through the abstract methods `initialise` and
-    `set_up`, optionally overriding `time_loop`, `diagnostics`, and `plot_diagnostics`,
-    and define the instance attributes documented under `set_up` and `time_loop`. This
-    class provides everything else: the mesh-adaptivity cycle, the interpolation of
-    fields onto adapted meshes, and the checkpointing and output of the simulation
-    state. Near a steady state, mesh adaptation is disabled once remeshes perturb the
-    solution more than it changes per time step (`remesh_jump_limit`).
+    `set_up`, registering their fields with `add_field` and optionally overriding
+    `time_loop`, `diagnostics`, and `plot_diagnostics`. This class provides everything
+    else: the mesh-adaptivity cycle, the interpolation of fields onto adapted meshes,
+    and the checkpointing, restart, and output of the simulation state. Near a steady
+    state, mesh adaptation is disabled once remeshes perturb the solution more than it
+    changes per time step (`remesh_jump_limit`).
 
     The lifecycle of a simulation is:
 
@@ -38,6 +43,10 @@ class AdaptiveSimulation(abc.ABC):
             mesh-adaptivity loops with `initialise` re-run between loops, and the
             initial checkpoint and output
         run: [`time_loop`, `adapt_mesh`, `set_up`] until the end condition is met
+
+    A simulation started from a checkpoint takes its mesh from the file and calls
+    `restore` from `initialise`, instead of initialising its fields, which resumes the
+    state the checkpoint holds along with its clock, time step, and iteration count.
 
     A typical subclass defines no `__init__`, passing the mesh and the simulation
     parameters to this constructor. A subclass that does define its own `__init__` must
@@ -47,26 +56,32 @@ class AdaptiveSimulation(abc.ABC):
 
     def __init__(
         self,
-        mesh: fd.MeshGeometry,
+        mesh: fd.MeshGeometry | None,
         metric_fields: dict[str, dict[str, bool | float | list[bool | float]]],
         metric_parameters: dict[str, int | float],
         time_step: float,
+        *,
         adapt_calls: int = 3,
         initial_adapt_loops: int = 3,
         iterations: int = 16,
         remesh_jump_limit: float | None = 2.0,
+        checkpoint_dir: str | Path = "checkpoints",
         checkpoint_frequency: int | float = 1,  # noqa: PYI041
+        output_file: str | Path = "output.pvd",
         output_frequency: int | float = 1,  # noqa: PYI041
         time_normalisation: float = 1.0,
+        comm: MPI.Comm = MPI.COMM_WORLD,
+        restart: str | None = None,
     ) -> None:
         """Stores the simulation setup and performs the initial solve.
 
         Args:
           mesh:
-            Firedrake mesh on which the simulation starts.
+            Firedrake mesh on which the simulation starts, or None when `restart` gives
+            the checkpoint to load it from.
           metric_fields:
             Fields driving the mesh adaptation, keyed by field name, with the per-field
-            metric modifiers `scale` and `log` documented under `set_up` as values;
+            metric modifiers `scale` and `log` documented under `add_field` as values;
             components of vector fields provide lists thereof.
           metric_parameters:
             Parameters passed to Animate's RiemannianMetric, as documented under
@@ -83,33 +98,79 @@ class AdaptiveSimulation(abc.ABC):
             `initialise` re-run between loops.
           iterations:
             Number of time steps between mesh adaptations, i.e. the iteration budget of
-            `time_loop`.
+            `time_loop`, which a restart shortens for the block it opens.
           remesh_jump_limit:
             Jump in the measure returned by `diagnostics` across a remesh beyond which
             mesh adaptation is disabled, once exceeded by two consecutive remeshes; None
             disables the freezing. The default of 2.0 freezes adaptation once a remesh
             perturbs the solution by more than it changes per time step.
+          checkpoint_dir:
+            Directory holding the checkpoints, which the initial checkpoint recreates,
+            so a restart cannot start from a checkpoint inside it; defaults to
+            `checkpoints`.
           checkpoint_frequency:
             Frequency of checkpointing: an int counts time steps and a float spans
             simulation time, the exact runtime type picking the semantics.
+          output_file:
+            VTK file holding the output time series; defaults to `output.pvd`.
           output_frequency:
             Frequency of output: an int counts time steps and a float spans simulation
             time, the exact runtime type picking the semantics.
           time_normalisation:
             Divisor applied to the simulation time when writing output, e.g. the number
             of time units per million years.
+          comm:
+            Communicator the simulation runs on, over which the metric maxima and the
+            checkpoint and output writes are collective; defaults to `MPI.COMM_WORLD`.
+          restart:
+            Path to a checkpoint to resume from, or None to start from the initial
+            condition. The checkpoint supplies the mesh and, through `restore`, the
+            state it holds, so `initial_adapt_loops` is zero and the initial mesh
+            adaptivity loops are skipped. It is stored as the `restart_file` attribute,
+            which `initialise` reads to decide whether to call `restore`.
+
+        Raises:
+          ValueError: neither a mesh nor a checkpoint is given
+          ValueError: the checkpoint sits in the directory a run recreates
 
         Notes:
           `initialise` is invoked within this constructor; a subclass defining its own
           `__init__` must set everything `initialise` requires before delegating here.
 
         """
+        checkpoint_path = Path(checkpoint_dir)
+        if restart is not None:
+            if Path(restart).resolve().parent == checkpoint_path.resolve():
+                raise ValueError(
+                    f"the restart checkpoint {restart} sits in {checkpoint_dir}, which "
+                    "a run recreates: copy it elsewhere first, e.g. "
+                    f"`mkdir -p restart && cp {restart} restart/`, and restart from "
+                    "that copy"
+                )
+
+            with fd.CheckpointFile(restart, "r") as checkpoint:
+                mesh = checkpoint.load_mesh()
+
+            # The checkpoint holds the state the initial loops converged to, and a
+            # restart resumes from it rather than from the initial fields
+            initial_adapt_loops = 0
+        elif mesh is None:
+            raise ValueError("a simulation starts from a mesh or a restart checkpoint")
+
         self.mesh = mesh
+        self.restart_file = restart
+        self.comm = comm
+        # The fields the subclass registers through `add_field`, keyed by field name
+        self.fields: dict[str, dict] = {}
+        self._checkpoint_dir = checkpoint_path
+        self._output_path = Path(output_file)
         self.metric_fields = metric_fields
         self.metric_parameters = metric_parameters
         self.adapt_calls = adapt_calls
         self.initial_adapt_loops = initial_adapt_loops
         self.iterations = iterations
+        # The block length, which a restart shortens for the block it opens
+        self._configured_iterations = iterations
         self.remesh_jump_limit = remesh_jump_limit
         self.checkpoint_frequency = checkpoint_frequency
         self.output_frequency = output_frequency
@@ -125,11 +186,12 @@ class AdaptiveSimulation(abc.ABC):
         # Steady-state tracking: the measure of the solution's change returned by
         # `diagnostics`, the measure just before the most recent remesh, the jump
         # factors of the two most recent remeshes, and whether a remesh just occurred
-        self.measure = None
-        self.measure_pre_remesh = None
-        self.remesh_jumps = deque(maxlen=2)
-        self.just_remeshed = False
-        # Whether mesh adaptation has been disabled near a steady state
+        self._measure = None
+        self._measure_pre_remesh = None
+        self._remesh_jumps = deque(maxlen=2)
+        self._just_remeshed = False
+        # Whether mesh adaptation has been disabled near a steady state, which a
+        # subclass may set to freeze the mesh it runs on
         self.remesh_frozen = False
 
         self.initialise()  # Initialise solutions on the initial mesh
@@ -146,7 +208,7 @@ class AdaptiveSimulation(abc.ABC):
         self.write_output(initial=True)
 
         # Calculate initial simulation diagnostics
-        self.measure = self.diagnostics(initial=True)
+        self._measure = self.diagnostics(initial=True)
 
     def adapt_mesh(self, initial: bool = False) -> None:
         """Adapts the mesh to the fields flagged for adaptation.
@@ -163,7 +225,19 @@ class AdaptiveSimulation(abc.ABC):
             first adapt call is performed and no fields are interpolated, since
             `initialise` re-runs afterwards.
 
+        Raises:
+          ValueError: `metric_fields` names a field no `add_field` registered, which
+            would otherwise drop the field from the metric without a word
+          ValueError: no field is flagged for adaptation
+
         """
+        missing = set(self.metric_fields) - set(self.fields)
+        if missing:
+            raise ValueError(
+                f"`metric_fields` names {sorted(missing)}, which `add_field` has not "
+                "registered: a field drives the adaptation through the name it is "
+                "registered with"
+            )
 
         def add_metric(
             field: fd.Function | Indexed, scale: float = 1.0, use_log: bool = False
@@ -184,7 +258,7 @@ class AdaptiveSimulation(abc.ABC):
 
             # Frobenius norm
             metric_magnitude.interpolate(fd.sqrt(fd.inner(metric, metric)))
-            metric_magnitude_max = MPI.COMM_WORLD.allreduce(
+            metric_magnitude_max = self.comm.allreduce(
                 metric_magnitude.dat.data_ro.max(), MPI.MAX
             )
             # Scale metric by the maximum value of its Frobenius norm across the mesh,
@@ -196,9 +270,9 @@ class AdaptiveSimulation(abc.ABC):
 
             metrics.append(metric)
 
-        for field_specs in self.fields.values():
-            if field_specs["include_in_metric"] and "expr" in field_specs:
-                field_specs["field"].interpolate(field_specs["expr"])
+        for name, field_specs in self.fields.items():
+            if field_specs["include_in_metric"]:
+                self.update_field(name)
 
         for call_count in range(self.adapt_calls):
             log(f"Adapt call #{call_count}")
@@ -251,6 +325,58 @@ class AdaptiveSimulation(abc.ABC):
 
             self.interpolate_fields()
 
+    def add_field(
+        self,
+        name: str,
+        field: fd.Function,
+        expr: Expr | None = None,
+        scale: float | Callable = 1.0,
+    ) -> None:
+        """Registers a field for mesh adaptation, interpolation, and output.
+
+        A field drives the mesh adaptation when `metric_fields` names it, which supplies
+        the `scale` and `log` modifiers of its metric: `scale` multiplies the Hessian,
+        and `log` switches it to the base-10 logarithm of the field. `write_output`
+        writes the field scaled by the `scale` argument, interpolating it into an output
+        Function that spans the space of the field.
+
+        Args:
+          name:
+            Name of the field, which keys `fields` and names its output
+          field:
+            Function holding the field on the current mesh
+          expr:
+            UFL expression the field is interpolated from, when it is a derived
+            diagnostic rather than a solution
+          scale:
+            Scalar or callable applied to the field for output
+        """
+        metric_mods = self.metric_fields.get(name)
+        self.fields[name] = {
+            "field": field,
+            "output": fd.Function(field.function_space(), name=name),
+            "include_in_metric": metric_mods is not None,
+            "metric_mods": metric_mods,
+            "scale": scale,
+        }
+        if expr is not None:
+            self.fields[name]["expr"] = expr
+
+    def after_remesh(self) -> None:
+        """Records what the mesh adaptation produced, once `set_up` has rebuilt it.
+
+        Optional method doing nothing by default; subclasses are free to override it,
+        e.g. to reset a time step the new mesh no longer resolves.
+        """
+
+    def before_remesh(self) -> None:
+        """Captures what the mesh adaptation discards, just before it runs.
+
+        Optional method doing nothing by default; subclasses are free to override it,
+        e.g. to keep a quantity the interpolation smooths and the next measure compares
+        against.
+        """
+
     def diagnostics(self, initial: bool = False) -> float | None:
         """Computes simulation diagnostics.
 
@@ -286,6 +412,10 @@ class AdaptiveSimulation(abc.ABC):
         fields, and, for a transient simulation, drive the solvers to compute a
         consistent initial state. It is invoked on the initial mesh and again after
         every initial mesh-adaptivity loop.
+
+        A simulation restarted from a checkpoint calls `restore` here, once `set_up` has
+        run, instead of initialising its fields and driving its initial solve, so that
+        the state the checkpoint holds resumes the run it continues.
         """
 
     def interpolate_fields(self) -> None:
@@ -317,6 +447,67 @@ class AdaptiveSimulation(abc.ABC):
 
         """
 
+    def record_measure(self) -> None:
+        """Records the measure `diagnostics` returns and the jump across a remesh.
+
+        `time_loop` invokes it after every time step, and an override of the latter must
+        call it likewise, or the steady-state tracking of `run` never sees the jumps
+        across remeshes that freeze mesh adaptation.
+        """
+        self._measure = self.diagnostics()
+        if self._just_remeshed:  # The measure follows a remesh
+            self._just_remeshed = False
+            # Record the jump the measure suffers across the remesh
+            if self._measure is not None and self._measure_pre_remesh:
+                self._remesh_jumps.append(self._measure / self._measure_pre_remesh)
+
+    def restore(self) -> None:
+        """Restores the state a restart checkpoint holds.
+
+        The solutions are assigned into the functions `set_up` built, so that the
+        solvers and the diagnostics of the subclass keep reading the objects they were
+        given, while the clock and the time step come from the state `write_checkpoint`
+        records in the attributes of the file, and the counters naming the checkpoint
+        and output files follow from them. The first block of a restart is shortened,
+        so that its remesh lands on the step the run being continued remeshed at,
+        which keeps a replay faithful, and `run` restores the block length afterwards.
+
+        A subclass calls this from `initialise`, once `set_up` has run, instead of
+        initialising its fields and driving its initial solve.
+
+        """
+        names = ("time", "time_step", "step")
+        with fd.CheckpointFile(self.restart_file, "r") as checkpoint:
+            for solution in self.solutions:
+                solution.assign(checkpoint.load_function(self.mesh, solution.name()))
+
+            state = {
+                name: float(checkpoint.get_attr("/", f"{_CHECKPOINT_STATE}_{name}"))
+                for name in names
+            }
+
+        self.time.assign(state["time"])
+        self.time_step.assign(state["time_step"])
+        self.step = int(state["step"])
+        # A counter already due would write a file at every step, and a counter of
+        # `floor` is what a run starting at time zero opens with, which the initial
+        # writes that follow this restore, in `__init__`, advance to the first pending
+        for event in ("checkpoint", "output"):
+            frequency = getattr(self, f"{event}_frequency")
+            counter = (
+                int(float(self.time) // frequency)
+                if isinstance(frequency, float)
+                else self.step // frequency
+            )
+            setattr(self, f"{event}_counter", counter)
+
+        self.iterations = -self.step % self.iterations or self.iterations
+        log(
+            f"Restart from {self.restart_file} at "
+            f"t={float(self.time) / self.time_normalisation:.3f}, step {self.step}, "
+            f"dt={float(self.time_step) / self.time_normalisation:.6g}"
+        )
+
     def run(
         self,
         steady_state: Callable[[], bool] | None = None,
@@ -328,12 +519,16 @@ class AdaptiveSimulation(abc.ABC):
         adapted to the current fields and the simulation objects rebuilt on the new mesh
         by `set_up` between blocks. It completes either once the simulation time reaches
         `time_end` or once the `steady_state` callable returns True, with both
-        conditions checked after each time step.
+        conditions checked after each time step. The `before_remesh` and `after_remesh`
+        hooks bound the mesh adaptation and the `set_up` that follows it, for subclasses
+        to track.
 
         Near a steady state, mesh adaptation is disabled: once the measure returned by
         `diagnostics` jumps across two consecutive remeshes by more than
-        `remesh_jump_limit`, the mesh is frozen and only `time_loop` is repeated, since
-        remeshing then perturbs the solution by more than it changes per time step.
+        `remesh_jump_limit`, the mesh is frozen, i.e. `remesh_frozen` is set, and only
+        `time_loop` is repeated, since remeshing then perturbs the solution by more than
+        it changes per time step. A subclass may set `remesh_frozen` to freeze the mesh
+        itself, e.g. once a run has reached the state it was meant to reach.
 
         Note that the simulation terminates on the `exit_status` attribute alone, which
         the base `time_loop` sets once the end condition is met: a subclass overriding
@@ -365,6 +560,9 @@ class AdaptiveSimulation(abc.ABC):
         self.exit_status = False
         while True:  # Mesh adaptivity loop
             self.time_loop()  # Run the time loop
+            # A restart opens with a shortened block, to line its remeshes up with the
+            # run it continues, and the blocks after it are the length the constructor
+            self.iterations = self._configured_iterations
 
             if self.exit_status:  # Exit loop once simulation completes
                 break
@@ -375,8 +573,8 @@ class AdaptiveSimulation(abc.ABC):
             if (
                 not self.remesh_frozen
                 and self.remesh_jump_limit is not None
-                and len(self.remesh_jumps) == 2
-                and all(jump >= self.remesh_jump_limit for jump in self.remesh_jumps)
+                and len(self._remesh_jumps) == 2
+                and all(jump >= self.remesh_jump_limit for jump in self._remesh_jumps)
             ):
                 self.remesh_frozen = True
                 log("Near steady state: mesh adaptation disabled")
@@ -384,36 +582,35 @@ class AdaptiveSimulation(abc.ABC):
             if self.remesh_frozen:  # Continue on the current mesh, without adapting it
                 continue
 
-            self.measure_pre_remesh = self.measure  # Measure at the block's end
+            self._measure_pre_remesh = self._measure  # Measure at the block's end
+            self.before_remesh()  # Capture what the interpolation smooths away
             self.adapt_mesh()  # Adapt mesh based on current fields
-            self.just_remeshed = True  # The next measure follows a remesh
+            self._just_remeshed = True  # The next measure follows a remesh
+            # The diagnostics cache their results on the fields they were called with,
+            # which the rebuild replaces, so the caches go with the retired mesh
+            clear_ts_caches()
             self.set_up()  # Set simulation objects on the new mesh
+            self.after_remesh()  # Adjust what the new mesh changed
 
     @abc.abstractmethod
     def set_up(self, initial: bool = False) -> None:
         """Sets up the simulation objects on the current mesh.
 
-        This method must define the following instance attributes:
+        This method must define the `solutions` instance attribute, a list of Functions
+        holding the solution fields, which are checkpointed under their names;
+        subclasses choose the granularity, e.g. a mixed function is checkpointed as a
+        single entry.
 
-        - `solutions`: a list of Functions holding the solution fields, which are
-          checkpointed under their names; subclasses choose the granularity, e.g. a
-          mixed function is checkpointed as a single entry
-        - `fields`: a dictionary keyed by field name, with a dictionary per field,
-          containing the following keys:
-            - `field`: Function holding the field on the current mesh
-            - `output`: Function into which the scaled field is interpolated for writing
-            - `expr` (optional): UFL expression from which the field is interpolated,
-              e.g. a derived diagnostic; fields with an entry are interpolated from it
-              for output, and before mesh adaptation
-            - `include_in_metric`: whether the field drives mesh adaptation
-            - `metric_mods` (fields in the metric only): the per-field metric modifiers
-              `scale` and `log`, scaling the Hessian and switching to its base-10
-              logarithm; components of vector fields provide lists thereof
-            - `scale` (optional): scalar or callable applied to the field for output;
-              defaults to 1.0, i.e. no scaling
+        It registers its fields with `add_field`, which fills the `fields` dictionary
+        the constructor creates, and it defines `solvers`, the list `time_loop` invokes
+        per time step, in order. It may also define `tstep_adapt`, an object updating
+        the time step, which `time_loop` invokes when present.
 
         When called with `initial=False`, i.e. after mesh adaptation, this method must
-        assign the current state from `fields` before discarding and regenerating them.
+        read the current state from `fields`, whose entries hold the fields interpolated
+        onto the new mesh, before clearing the dictionary and registering them anew:
+        `transfer_state` performs that read for the functions it is given, and
+        `update_field` fills a derived field from the expression it was registered with.
         """
 
     def time_loop(self) -> None:
@@ -430,6 +627,10 @@ class AdaptiveSimulation(abc.ABC):
         TimestepAdaptor, which is invoked when present.
 
         Checkpoints and output are written at the frequencies given to the constructor.
+
+        An override must call `record_measure` after every time step to keep the
+        near-steady-state freeze of `run` alive, unless `remesh_jump_limit` is None;
+        without it, the tracking never learns of the jumps across remeshes.
 
         """
 
@@ -462,13 +663,7 @@ class AdaptiveSimulation(abc.ABC):
             for event in due_events:
                 getattr(self, f"write_{event}")()
 
-            # Compute and log diagnostics
-            self.measure = self.diagnostics()
-            if self.just_remeshed:  # The measure follows a remesh
-                self.just_remeshed = False
-                # Record the jump the measure suffers across the remesh
-                if self.measure is not None and self.measure_pre_remesh:
-                    self.remesh_jumps.append(self.measure / self.measure_pre_remesh)
+            self.record_measure()  # Compute and record the diagnostics
             self.plot_diagnostics()
 
             if self.exit_loop():  # Exit loop once simulation completes
@@ -482,12 +677,47 @@ class AdaptiveSimulation(abc.ABC):
 
                 break
 
+    def transfer_state(self, *functions: fd.Function) -> None:
+        """Assigns the state the mesh adaptation carried into rebuilt functions.
+
+        `set_up` rebuilds the Functions a mesh adaptation retired, so each of them
+        starts empty, while `fields` holds the state the adaptation interpolated under
+        the name the function carries. This method assigns that state, which the caller
+        follows with `fields.clear` before registering the fields anew.
+
+        Args:
+          *functions:
+            The rebuilt functions, each named after the field it replaces
+        """
+        for function in functions:
+            function.assign(self.fields[function.name()]["field"])
+
+    def update_field(self, name: str) -> None:
+        """Fills a derived field from the expression it was registered with.
+
+        A field `add_field` registers with an expression is a diagnostic derived from
+        the solution rather than a state the simulation carries, so `set_up` rebuilds it
+        empty and this method states its values again, as the metric, the diagnostics,
+        and the output each need before reading it. A field registered without an
+        expression already holds its own values and is left as it is.
+
+        Args:
+          name:
+            Name of the field, as registered with `add_field`
+        """
+        field_specs = self.fields[name]
+        if "expr" in field_specs:
+            field_specs["field"].interpolate(field_specs["expr"])
+
     def write_checkpoint(self, initial: bool = False) -> None:
         """Checkpoints the mesh and all solution fields to an HDF5 file.
 
         Each entry of `solutions` is stored under its name. Subclasses choose the
         granularity: a mixed function is checkpointed as a single entry, and scalar
-        fields as individual ones.
+        fields as individual ones. The model time, the time step, and the iteration
+        count go in attributes of the file, prefixed `gadopt_state_`, since a restart
+        needs them and the mesh and the solutions do not carry them. The file is named
+        after `checkpoint_counter`, which the method increments.
 
         Args:
           initial:
@@ -495,30 +725,38 @@ class AdaptiveSimulation(abc.ABC):
             directory is recreated.
 
         """
-        if initial and MPI.COMM_WORLD.rank == 0:
-            check_dir = Path("checkpoints").resolve()
-            if check_dir.is_dir():
-                rmtree(check_dir)
-            check_dir.mkdir()
+        if initial and self.comm.rank == 0:
+            if self._checkpoint_dir.is_dir():
+                rmtree(self._checkpoint_dir)
+            self._checkpoint_dir.mkdir(parents=True)
 
         if initial:
-            MPI.COMM_WORLD.barrier()
+            self.comm.barrier()
 
-        with fd.CheckpointFile(
-            f"checkpoints/checkpoint_{self.checkpoint_counter}.h5", "w"
-        ) as checkpoint_file:
-            checkpoint_file.save_mesh(self.mesh)
+        filename = self._checkpoint_dir / f"checkpoint_{self.checkpoint_counter}.h5"
+        with fd.CheckpointFile(str(filename), "w") as checkpoint:
+            checkpoint.save_mesh(self.mesh)
             for solution in self.solutions:
-                checkpoint_file.save_function(solution, name=solution.name())
+                checkpoint.save_function(solution, name=solution.name())
+
+            # An attribute is written by every rank, as the entries of the file are, and
+            # carries the type of its value, so the step stays an integer
+            state = {
+                "time": float(self.time),
+                "time_step": float(self.time_step),
+                "step": int(self.step),
+            }
+            for name, value in state.items():
+                checkpoint.set_attr("/", f"{_CHECKPOINT_STATE}_{name}", value)
 
         self.checkpoint_counter += 1
 
     def write_output(self, initial: bool = False) -> None:
-        """Writes all fields to a time series of VTK files.
+        """Writes all fields to the VTK time series `output_file` names.
 
         Each field is scaled, with scalars multiplying the field and callables applied
         to it, and interpolated into its output Function. The simulation time is divided
-        by the time normalisation.
+        by the time normalisation, and `output_counter` counts the writes.
 
         Args:
           initial:
@@ -527,21 +765,21 @@ class AdaptiveSimulation(abc.ABC):
 
         """
         if initial:
-            self.output_file = fd.VTKFile("output.pvd", adaptive=True)
+            self._output_file = fd.VTKFile(str(self._output_path), adaptive=True)
 
         output_fields = []
         for field_specs in self.fields.values():
             scale = field_specs.get("scale", 1.0)
             field_data = field_specs.get("expr", field_specs["field"])
 
-            if isinstance(scale, Callable):
+            if callable(scale):
                 field_specs["output"].interpolate(scale(field_data))
             else:
                 field_specs["output"].interpolate(scale * field_data)
 
             output_fields.append(field_specs["output"])
 
-        self.output_file.write(
+        self._output_file.write(
             *output_fields, time=float(self.time) / self.time_normalisation
         )
 
