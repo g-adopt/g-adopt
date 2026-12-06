@@ -6,8 +6,9 @@ relevant parameters and call individual class methods to compute associated diag
 
 from collections import defaultdict
 from collections.abc import Sequence
-from functools import _make_key, cache, cached_property, partial
+from functools import _make_key, cached_property, partial, wraps
 from typing import Literal
+from weakref import WeakKeyDictionary
 
 import firedrake as fd
 import numpy as np
@@ -19,35 +20,52 @@ from ufl.core.terminal import Terminal
 
 from .utility import CombinedSurfaceMeasure, horizontal_components, vertical_component
 
-__all__ = ["BaseDiagnostics", "GIADiagnostics", "GeodynamicalDiagnostics"]
+__all__ = [
+    "BaseDiagnostics",
+    "GIADiagnostics",
+    "GeodynamicalDiagnostics",
+    "clear_ts_caches",
+]
 
 
-# Free functions to allow caching of attributes that may be common among
-# multiple functions
-@cache
-def get_dx(mesh, quad_degree: int) -> fd.Measure:
-    return fd.dx(domain=mesh, degree=quad_degree)
+# Caches that follow the lifetime of what they serve, rather than outliving it
+def instance_cache(method):
+    """Caches the results of a method on the instance it is called on.
+
+    `functools.cache` on a method keys on the instance, so its cache holds every
+    instance it ever saw alive, and with them the mesh each of them was built on: a
+    simulation that rebuilds its diagnostics on every mesh adaptation then retains the
+    fields of every retired mesh. Keying on the instance but holding the results on the
+    instance states the same values and lets them die with it.
+
+    Args:
+      method:
+        The method whose results to cache
+
+    Returns:
+      The method, memoised per instance and per arguments
+    """
+
+    @wraps(method)
+    def cached(self, *args, **kwargs):
+        cache = self.__dict__.setdefault("_instance_cache", {})
+        # The method itself keys the entry, so that an override of the same name cannot
+        # read what the method it overrides computed
+        key = (method, args, frozenset(kwargs.items()))
+        if key not in cache:
+            cache[key] = method(self, *args, **kwargs)
+
+        return cache[key]
+
+    return cached
 
 
-@cache
-def get_ds(mesh, quad_degree: int) -> fd.Measure:
-    if mesh.extruded:
-        return CombinedSurfaceMeasure(mesh, quad_degree)
-    else:
-        return fd.ds(domain=mesh, degree=quad_degree)
+# A UFL expression belongs to the mesh its functions were built on, so the results are
+# held weakly: an entry dies with the expression that keys it, and the retired mesh dies
+# with the last expression built on it
+_EXTRACTED: WeakKeyDictionary[Expr, set[fd.Function]] = WeakKeyDictionary()
 
 
-@cache
-def get_normal(mesh):
-    return fd.FacetNormal(mesh)
-
-
-@cache
-def get_volume(dx):
-    return fd.assemble(fd.Constant(1) * dx)
-
-
-@cache
 def extract_functions(func_or_op: Expr) -> set[fd.Function]:
     """Extract all Firedrake functions associated with a UFL expression.
 
@@ -66,23 +84,36 @@ def extract_functions(func_or_op: Expr) -> set[fd.Function]:
     """
     if isinstance(func_or_op, fd.Function):
         return {func_or_op}
-    elif isinstance(func_or_op, Operator):
-        funcs = set()
-        for f in func_or_op.ufl_operands:
-            funcs |= extract_functions(f)
-        return funcs
     elif isinstance(func_or_op, Terminal):
         # Some other UFL object
         return set()
-    else:
+    elif not isinstance(func_or_op, Operator):
         raise TypeError("Invalid type")
+
+    # Only an expression is memoised: its result holds the functions the expression
+    # itself holds, so an entry outlives nothing, where a function keyed to itself would
+    # hold itself alive through its own result
+    if func_or_op in _EXTRACTED:
+        return _EXTRACTED[func_or_op]
+
+    found = set()
+    for f in func_or_op.ufl_operands:
+        found |= extract_functions(f)
+    _EXTRACTED[func_or_op] = found
+
+    return found
+
+
+_TS_CACHES: list[tuple[dict, dict, dict]] = []
+"""The caches every `ts_cache` method closes over, so that `clear_ts_caches` reaches
+them: the results, the fields they were computed from, and the versions of those."""
 
 
 def ts_cache(
     _func=None,
     *,
     input_funcs: str | Sequence[str] | None = None,
-    make_key=partial(_make_key, typed=False),
+    make_key=None,
 ):
     """Cache the results of a diagnostic function on a per-timestep basis
 
@@ -128,10 +159,13 @@ def ts_cache(
             `input_funcs` argument.
     """
 
+    make_key = partial(_make_key, typed=False) if make_key is None else make_key
+
     def ts_cache_decorator(diag_func):
         cache = {}
         funcs = defaultdict(set)
         object_state = defaultdict(lambda: defaultdict(lambda: -1))
+        _TS_CACHES.append((cache, funcs, object_state))
         check_funcs = set()
         if input_funcs is not None:
             check_funcs |= set(
@@ -186,6 +220,23 @@ def ts_cache(
     return ts_cache_decorator(_func)
 
 
+def clear_ts_caches() -> None:
+    r"""Drops every result the `ts_cache` methods hold.
+
+    A cache keys on the arguments of the call, so it holds the fields the result was
+    computed from, and through them the mesh those fields belong to. A simulation that
+    replaces its fields, as a mesh adaptation does, must therefore drop the caches, or
+    every mesh it ever built stays alive behind them, one generation per adaptation.
+    The next call recomputes whatever it needs, which the new keys of a replaced field
+    would have made it recompute anyway. `AdaptiveSimulation.run` calls this between
+    the adaptation and the rebuild of the simulation objects.
+    """
+    for cache, funcs, object_state in _TS_CACHES:
+        cache.clear()
+        funcs.clear()
+        object_state.clear()
+
+
 class FunctionContext:
     """Hold objects that can be derived from a Firedrake Function.
 
@@ -231,7 +282,7 @@ class FunctionContext:
         The volume integration measure defined by the mesh and
         `quad_degree` passed when creating this instance
         """
-        return get_dx(self.mesh, self._quad_degree)
+        return fd.dx(domain=self.mesh, degree=self._quad_degree)
 
     @cached_property
     def ds(self):
@@ -239,17 +290,20 @@ class FunctionContext:
         The surface integration measure defined by the mesh and
         `quad_degree` passed when creating this instance
         """
-        return get_ds(self.mesh, self._quad_degree)
+        if self.mesh.extruded:
+            return CombinedSurfaceMeasure(self.mesh, self._quad_degree)
+
+        return fd.ds(domain=self.mesh, degree=self._quad_degree)
 
     @cached_property
     def normal(self):
         """The facet normal of the mesh belonging to this instance"""
-        return get_normal(self.mesh)
+        return fd.FacetNormal(self.mesh)
 
     @cached_property
     def volume(self):
         """The volume of the mesh belonging to this instance"""
-        return get_volume(self.dx)
+        return fd.assemble(fd.Constant(1) * self.dx)
 
     @cached_property
     def boundary_ids(self):
@@ -258,7 +312,7 @@ class FunctionContext:
             int(marker) for marker in self.mesh.topology.exterior_facets.unique_markers
         ) + (("top", "bottom") if self.mesh.extruded else ())
 
-    @cache
+    @instance_cache
     def check_boundary_id(self, boundary_id: Sequence[int | str] | int | str) -> None:
         """Check if a boundary id or tuple of boundary ids is valid"""
         # strings are Sequences, so have to handle this first otherwise this function
@@ -273,13 +327,13 @@ class FunctionContext:
             if boundary_id not in self.boundary_ids:
                 raise KeyError("Invalid boundary ID for function")
 
-    @cache
+    @instance_cache
     def surface_area(self, boundary_id: Sequence[int | str] | int | str):
         """The surface area of the mesh on the boundary belonging to boundary_id"""
         self.check_boundary_id(boundary_id)
-        return get_volume(self.ds(boundary_id))
+        return fd.assemble(fd.Constant(1) * self.ds(boundary_id))
 
-    @cache
+    @instance_cache
     def get_boundary_nodes(
         self, boundary_id: Sequence[int | str] | int | str
     ) -> np.ndarray:
@@ -409,7 +463,7 @@ class BaseDiagnostics:
     #            cache common UFL expressions (e.g. get_upward_component)
     #
 
-    @cache
+    @instance_cache
     def _check_present(self, func_or_op: Expr) -> None:
         """Check if a Firedrake function is known to this instance.
 
@@ -430,7 +484,7 @@ class BaseDiagnostics:
                     f"Function {func} is not present in this diagnostic object"
                 )
 
-    @cache
+    @instance_cache
     def _check_dim_valid(self, f: Expr) -> None:
         """
         Determine if the 'dim' argument can be used when searching for an expression
@@ -444,7 +498,7 @@ class BaseDiagnostics:
                 "Requested a min/max over function component but the function is scalar"
             )
 
-    @cache
+    @instance_cache
     def _check_boundary_id(
         self, f: fd.Function, boundary_id: Sequence[int | str] | int | str | None
     ) -> None:
@@ -463,7 +517,7 @@ class BaseDiagnostics:
         if boundary_id is not None:
             self._function_contexts[f].check_boundary_id(boundary_id)
 
-    @cache
+    @instance_cache
     def _get_measure(
         self,
         func_or_op: fd.Function | Operator,
@@ -491,7 +545,7 @@ class BaseDiagnostics:
             else:
                 return self._function_contexts[func].ds(boundary_id)
 
-    @cache
+    @instance_cache
     def _get_func_for_op(self, op: Operator) -> fd.Function:
         """Return a function on which to interpolate a UFL operator.
 
@@ -552,7 +606,7 @@ class BaseDiagnostics:
             )
         return self._function_contexts[op].function
 
-    @cache
+    @instance_cache
     def get_upward_component(self, f: fd.Function) -> Operator:
         """Get the upward (against gravity) component of a function.
 
@@ -570,7 +624,7 @@ class BaseDiagnostics:
         self._check_dim_valid(f)  # Can't take upward component of a scalar function
         return vertical_component(f)
 
-    @cache
+    @instance_cache
     def get_horizontal_components(self, f: fd.Function) -> Operator:
         """Get the vector UFL expression orthogonal to gravity of a vector function.
 
@@ -585,7 +639,8 @@ class BaseDiagnostics:
             UFL expression for the vertical component of `f`
         """
         self._check_present(f)
-        self._check_dim_valid(f)  # Can't take horizontal components of a scalar function
+        # Can't take horizontal components of a scalar function
+        self._check_dim_valid(f)
         return horizontal_components(f)
 
     #
