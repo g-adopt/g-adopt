@@ -380,6 +380,7 @@ class Recorder:
             # accepted iterate for every optimiser used here.
             row.update({key: self.gradients[-1][key]
                         for key in ("J", "gradient_norm", "control_error",
+                                    "control_error_lateral",
                                     "initial_misfit", "final_misfit",
                                     "relative_final_misfit", "misfit_term",
                                     "prior_term", "initial_misfit_bottom",

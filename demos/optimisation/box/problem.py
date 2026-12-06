@@ -153,6 +153,48 @@ class InverseProblem:
     velocity_weight: float = 0.0
     forward_model: dict = field(default_factory=dict)
     _prior_means: dict = field(default_factory=dict)
+    _lateral: dict = field(default_factory=dict)
+
+    def _layer_averager(self):
+        """The ``LayerAveraging`` of ``forward.py`` on this mesh, built once."""
+        if "averager" not in self._lateral:
+            resolution = int(round(np.sqrt(self.Tic.function_space().dim()))) - 1
+            self._lateral["averager"] = LayerAveraging(
+                self.mesh, np.linspace(0, 1.0, resolution * 2), quad_degree=6)
+        return self._lateral["averager"]
+
+    def _layer_average(self, T):
+        """The layer average of ``T`` as a Function of the control space."""
+        averager = self._layer_averager()
+        out = Function(self.Tic.function_space())
+        averager.extrapolate_layer_average(out, averager.get_layer_average(T))
+        return out
+
+    def control_error_lateral(self, m=None):
+        """Relative L2 error of the lateral anomaly of a control (DECISIONS item 34).
+
+        ``||(m - avg m) - (T_true - avg T_true)|| / ||T_true - avg T_true||`` with ``avg``
+        the layer average of ``forward.py``. It leaves out the radial profile, which a
+        prior mean can hand over. Off the tape; the true anomaly and its norm are
+        computed once.
+
+        Args:
+            m: a Function in the control space. Defaults to the current tape value.
+
+        Returns:
+            float
+        """
+        if m is None:
+            m = self.control.tape_value()
+        with stop_annotating():
+            if "true_average" not in self._lateral:
+                self._lateral["true_average"] = self._layer_average(self.Tic_true)
+                anomaly = self.Tic_true - self._lateral["true_average"]
+                self._lateral["true_norm"] = float(assemble(anomaly ** 2 * _dx))
+            difference = ((m - self._layer_average(m))
+                          - (self.Tic_true - self._lateral["true_average"]))
+            return float(np.sqrt(float(assemble(difference ** 2 * _dx))
+                                 / self._lateral["true_norm"]))
 
     def prior_mean(self, kind):
         """A prior mean of the second box study, built on first use.
@@ -178,9 +220,7 @@ class InverseProblem:
             elif kind == "observed-average":
                 # The averaging of forward.py, so that the result equals the stored
                 # Average_Temperature of the last step.
-                resolution = int(round(np.sqrt(Q1.dim()))) - 1
-                averager = LayerAveraging(self.mesh, np.linspace(0, 1.0, resolution * 2),
-                                          quad_degree=6)
+                averager = self._layer_averager()
                 value = Function(Q1, name="Prior_Mean_Observed")
                 averager.extrapolate_layer_average(value, averager.get_layer_average(self.Tobs))
                 for bc in self.wall_value_bcs:
@@ -298,13 +338,14 @@ class InverseProblem:
             m: control value for the initial misfit. Defaults to the tape value.
 
         Returns:
-            dict with ``initial_misfit``, ``final_misfit``, ``control_error`` and
-            ``relative_final_misfit``.
+            dict with ``initial_misfit``, ``final_misfit``, ``control_error``,
+            ``control_error_lateral`` and ``relative_final_misfit``.
         """
         out = {
             "initial_misfit": self.initial_misfit(m),
             "final_misfit": self.final_misfit(),
             "control_error": float(self.control_error(m)),
+            "control_error_lateral": self.control_error_lateral(m),
             "relative_final_misfit": self.relative_final_misfit(),
         }
         out.update(self.wall_measures(m))
