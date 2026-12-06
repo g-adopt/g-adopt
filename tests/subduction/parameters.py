@@ -361,8 +361,8 @@ initial_adapt_loops = 3
 adapt_calls = 3
 metric_parameters = {  # For further information: `set_parameters` in animate/metric.py
     "dm_plex_metric": {
-        "target_complexity": 300_000,  # Metric complexity, analogous to cell count
-        "h_min": 1.5e3 / distance_scale,  # Minimum metric magnitude (i.e. cell size)
+        "target_complexity": 200_000,  # Metric complexity, analogous to cell count
+        "h_min": 2e3 / distance_scale,  # Minimum metric magnitude (i.e. cell size)
         "h_max": 5e5 / distance_scale,  # Maximum metric magnitude (i.e. cell size)
         "a_max": 5.0,  # Maximum metric anisotropy (cell aspect ratio)
         "p": np.inf,  # Metric normalisation order
