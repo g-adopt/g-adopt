@@ -1,0 +1,245 @@
+import firedrake as fd
+from scipy.constants import g
+from ufl.core.expr import Expr
+
+from gadopt import material_field
+
+# isort: off
+import parameters as prms
+from rheology import (
+    active_deformation,
+    deviatoric_stress,
+    per_second,
+    plastic_deformation,
+    strain_rate_invariant,
+    viscosity_strain_rate_balance,
+    yield_strength,
+    yielding,
+)
+from utility import tensor_second_invariant
+# isort: on
+
+
+def _blend(
+    psi: list[fd.Function], values: dict[str, float | Expr], interface: str
+) -> Expr:
+    """Blends a value of each material phase over the phases of the run.
+
+    Args:
+      psi:
+        The level-set fields, one per material phase excluding the background phase
+      values:
+        The value of each material phase, keyed by material
+      interface:
+        How `material_field` blends one phase into the next
+
+    Returns:
+      The field of the property across the domain
+    """
+    return material_field(
+        psi, [values[material] for material in prms.materials], interface
+    )
+
+
+def _mantle_blend(
+    depth: Expr,
+    psi: list[fd.Function],
+    upper: dict[str, float | Expr],
+    lower: dict[str, float | Expr],
+    interface: str,
+) -> Expr:
+    """Blends a value of each material phase over the phases, mantle by mantle.
+
+    Each phase carries the pointwise choice between its upper and lower mantle entry,
+    the phases being blended in a single `material_field`. A conditional selects
+    pointwise, so switching the mantle inside each material's entry leaves the blended
+    value unchanged and keeps the expression closer to the physics it states. The
+    deformation mechanism, whose tags are categorical and must not be blended, follows
+    the same arrangement.
+
+    Args:
+      depth:
+        The depth below the surface
+      psi:
+        The level-set fields, one per material phase excluding the background phase
+      upper:
+        The value of each material phase in the upper mantle
+      lower:
+        The value of each material phase in the lower mantle
+      interface:
+        How `material_field` blends one phase into the next
+
+    Returns:
+      The field of the property across the domain
+    """
+    material_values = {
+        material: fd.conditional(
+            depth <= prms.depth_lower_mantle, upper[material], lower[material]
+        )
+        for material in prms.materials
+    }
+
+    return _blend(psi, material_values, interface)
+
+
+def material_heat_production(mesh: fd.MeshGeometry, psi: list[fd.Function]) -> Expr:
+    """Volumetric radiogenic heating of the crust, in the units of the energy solver.
+
+    The production follows `parameters.heat_production` over the phases listed in
+    `parameters.crustal_phases` and vanishes elsewhere. Dividing it by
+    `scales["Radiogenic heating"]` leaves the dimensionless heating rate that the energy
+    equation integrates, the registered field applying that scale again for output.
+
+    Args:
+      mesh:
+        The mesh the phases occupy, from which the depth below the surface follows
+      psi:
+        The level-set fields, one per material phase excluding the background phase
+
+    Returns:
+      The dimensionless volumetric heating of each material phase
+    """
+    depth = prms.domain_dims[1] - fd.SpatialCoordinate(mesh)[1]
+    heat_productions = {
+        material: (
+            prms.heat_production(depth) if material in prms.crustal_phases else 0.0
+        )
+        for material in prms.materials
+    }
+
+    scale = prms.scales["Radiogenic heating"]
+
+    return _blend(psi, heat_productions, "arithmetic") / scale
+
+
+def material_viscosity(
+    u: fd.Function,
+    T: fd.Function,
+    psi: list[fd.Function],
+    formulation: str | None = None,
+) -> tuple[Expr, dict[str, Expr]]:
+    """Evaluates the viscosity and the rheological fields of each material phase.
+
+    The viscosity combines the viscous creep laws of the upper and lower mantle with the
+    plastic yield criterion, when `parameters.plastic_deformation` enables it, and is
+    made dimensionless last. The partition of the strain rate between the mechanisms of
+    a phase follows `formulation`, as `viscosity_strain_rate_balance` states. The
+    rheological diagnostics that the adaptivity and the output consume accompany it in
+    a dictionary keyed by their registry name.
+
+    Args:
+      u:
+        The velocity, from which the depth below the surface and the strain rate follow
+      T:
+        The temperature, in the units the model integrates
+      psi:
+        The level-set fields, one per material phase excluding the background phase
+      formulation:
+        How the partition of each phase is solved, defaulting to `parameters.partition`
+
+    Returns:
+      The dimensionless viscosity and the dictionary of rheological fields
+    """
+    epsilon_dot = fd.sym(fd.grad(u))
+    epsilon_dot_ii = strain_rate_invariant(epsilon_dot)
+    epsilon_dot_sec_inv = per_second(epsilon_dot_ii)
+
+    depth = prms.domain_dims[1] - fd.SpatialCoordinate(u.ufl_domain())[1]
+    # The following pressure and temperature are dimensional
+    lith_pres = prms.rho["mantle"] * g * depth * prms.distance_scale
+    # The adiabat is compressed to three quarters of its slope below the reference
+    # depth of the lower mantle
+    weighted_depth = (
+        fd.min_value(depth, prms.depth_lower_mantle)
+        + fd.max_value(depth - prms.depth_lower_mantle, 0.0) * 0.75
+    )
+    T_full = (
+        prms.temperature_scaling(T, dimensional=False)
+        + weighted_depth * prms.distance_scale * prms.adiab_grad
+    )
+
+    eta_bounds = {
+        bound: _blend(psi, material_bounds, "geometric")
+        for bound, material_bounds in prms.eta_bounds.items()
+    }
+
+    eta_viscous = viscosity_strain_rate_balance(
+        epsilon_dot,
+        lith_pres,
+        T_full,
+        prms.viscous_creep_params,
+        eta_bounds,
+        formulation=prms.partition if formulation is None else formulation,
+    )
+
+    # The effective viscosity of each phase, its upper and lower mantle entries blended
+    # where the phase crosses `parameters.depth_lower_mantle`
+    eta_viscous_effective = {
+        mantle: {
+            material: eta_viscous[mantle][material]["effective"]
+            for material in prms.materials
+        }
+        for mantle in ["upper", "lower"]
+    }
+    eta_viscous_effective_material = _mantle_blend(
+        depth, psi, **eta_viscous_effective, interface="geometric"
+    )
+
+    # The yield strength the friction law of each phase states, and the plastic
+    # viscosity that strength implies
+    yield_strength_values = {
+        material: yield_strength(lith_pres, **prms.plastic_deformation_params[material])
+        for material in prms.materials
+    }
+    yield_strength_material = _blend(psi, yield_strength_values, "geometric")
+    eta_plastic_material = plastic_deformation(
+        yield_strength_material, epsilon_dot_sec_inv, eta_bounds
+    )
+
+    yield_criterion = yielding(
+        eta_viscous_effective_material, epsilon_dot_sec_inv, yield_strength_material
+    )
+    if prms.plastic_deformation:
+        eta_material = fd.conditional(
+            yield_criterion, eta_plastic_material, eta_viscous_effective_material
+        )
+    else:
+        eta_material = eta_viscous_effective_material
+
+    # The mechanism that governs each phase in each mantle, then the ones the blend puts
+    # in place
+    def_mech = {
+        mantle: {
+            material: active_deformation(
+                material_laws[material]["mechanisms"],
+                prms.def_mech_tags,
+                eta_bounds,
+                yield_criterion,
+                eta_material,
+            )
+            for material in prms.materials
+        }
+        for mantle, material_laws in eta_viscous.items()
+    }
+    def_mech_material = _mantle_blend(
+        depth, psi, def_mech["upper"], def_mech["lower"], "sharp"
+    )
+
+    # The diagnostic reports the deviatoric stress in the units of the rheology, that
+    # is, at the viscosity made dimensionless by `viscosity_scale`
+    tau_ii = tensor_second_invariant(
+        deviatoric_stress(
+            eta_viscous_effective_material / prms.viscosity_scale, epsilon_dot
+        )
+    )
+
+    eta_material /= prms.viscosity_scale
+
+    rheol_expr = {
+        "Deformation mechanism": def_mech_material,
+        "Deviatoric stress (second invariant)": tau_ii,
+        "Strain-rate (second invariant)": epsilon_dot_ii,
+        "Viscosity": eta_material,
+    }
+
+    return eta_material, rheol_expr

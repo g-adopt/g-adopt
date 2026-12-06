@@ -1,7 +1,7 @@
 import firedrake as fd
 import numpy as np
 import shapely as sl
-from mpi4py import MPI
+from ufl.core.expr import Expr
 
 from gadopt import (
     DiffusiveSmoothingSolver,
@@ -11,18 +11,154 @@ from gadopt import (
 
 # isort: off
 import parameters as prms
-from utility import half_space_cooling_model
+from utility import longest_run
 # isort: on
+
+# Number of segments per quarter circle used to discretise the slab surface. Shapely's
+# default of 16 departs from a true circle by up to 0.3 km over the 250 km slab radius,
+# which 128 reduces to 5 m.
+QUAD_SEGS = 128
+# Relative tolerance used to decide whether a polygon vertex lies on domain boundaries
+BOUNDARY_TOL = 1e-8
+
+
+def _continental_geotherm(depth: Expr) -> Expr:
+    """Evaluates the steady-state geotherm of a radiogenic continental lithosphere.
+
+    The crust of thickness `crust_thickness` conducts heat at `k` while generating
+    radiogenic heat that decays over the length `d`. The mantle lithosphere below it is
+    taken as radiogenic-free, its heat production being orders of magnitude lower.
+    Temperature then solves
+
+      k T'' = -rho_H0 exp(-z / d)                             for z < z_c,
+      k T'' = 0                                               otherwise,
+
+    subject to `T = T_surf` at the surface, `T = T_pot` at the base of the lithosphere,
+    and continuity of both temperature and heat flux across the crust-mantle boundary.
+    Solving gives, with `z_c` the crust thickness and `q` the constant part of the
+    crustal conductive flux,
+
+      T(z) = T_surf + (rho_H0 d^2 / k) (1 - exp(-z / d)) + q z / k   for z < z_c,
+      T(z) = T(z_c) + (q + delta) (z - z_c) / k                      otherwise,
+
+    where `delta` is the part of the gradient at the Moho that the heat production of
+    the crust contributes. The gradient, and with it the conductive flux, is continuous
+    there; what drops to zero as the production vanishes is the slope of the flux, that
+    is `k T''`. The crust is one layer reaching to the deepest of the crustal phases, so
+    the boundary between its upper and lower parts is thermally invisible. Below the
+    base of the lithosphere, temperature is held at `T_pot`, and folding the constants
+    leaves one `exp` per layer.
+
+    Args:
+      depth:
+        The depth below the surface, in the dimensionless units of `domain_dims`
+
+    Returns:
+      The temperature in Kelvin
+    """
+    # The base of the crust is the deepest of `parameters.crustal_phases`. Following
+    # those depths rather than the membership of `materials` keeps the thermal structure
+    # of the model unchanged when the requested phases are trimmed for a test
+    crust_thickness = max(
+        (prms.layer_depths[phase] for phase in prms.crustal_phases), default=0.0
+    )
+
+    # Dimensional depths, then the temperature the crust generates across its own
+    # thickness and the part of the Moho gradient that losing its heat production
+    # contributes
+    z = depth * prms.distance_scale
+    z_crust = crust_thickness * prms.distance_scale
+    z_base = prms.layer_depths["lithosphere"] * prms.distance_scale
+    heating_scale = prms.rho_H0 * prms.d**2 / prms.k
+    crust_rise = heating_scale * (1.0 - np.exp(-z_crust / prms.d))
+    gradient_step = heating_scale / prms.d * np.exp(-z_crust / prms.d)
+
+    # Gradient of the crustal geotherm that brings the base of the lithosphere to T_pot
+    gradient = (
+        prms.T_pot - prms.T_surf - crust_rise - gradient_step * (z_base - z_crust)
+    ) / z_base
+
+    T_crust = prms.T_surf + heating_scale * (1.0 - fd.exp(-z / prms.d)) + gradient * z
+    T_mantle = (
+        prms.T_surf
+        + crust_rise
+        + gradient * z_crust
+        + (gradient + gradient_step) * (z - z_crust)
+    )
+
+    return fd.conditional(
+        depth <= prms.layer_depths["lithosphere"],
+        fd.conditional(depth <= crust_thickness, T_crust, T_mantle),
+        prms.T_pot,
+    )
+
+
+def _half_space_cooling_model(
+    T_cold: float, T_hot: float, depth: Expr, kappa: float, age: float | Expr
+) -> Expr:
+    """Evaluates the half-space cooling model of a plate of a given age.
+
+    Temperature rises from `T_cold` at the surface to `T_hot` at depth as the error
+    function of the depth over the thermal diffusion length, so that a plate of zero age
+    is everywhere at `T_hot`.
+
+    Args:
+      T_cold:
+        The surface temperature
+      T_hot:
+        The temperature of the asthenosphere below the plate
+      depth:
+        The depth below the surface
+      kappa:
+        The thermal diffusivity
+      age:
+        The age of the plate, which may vary in space
+
+    Returns:
+      The temperature at that depth
+    """
+    hscm = T_cold + (T_hot - T_cold) * fd.erf(
+        depth * prms.distance_scale / 2 / fd.sqrt(kappa * age * prms.time_scale)
+    )
+
+    return fd.conditional(fd.eq(age, 0.0), T_hot, hscm)
 
 
 def initial_temperature(
-    T: fd.Function, smoothing_params: dict[str, float | dict] | None = None
+    T: fd.Function,
+    overriding_plate: str,
+    smoothing_params: dict[str, float | dict] | None = None,
 ) -> None:
+    """Initialises the temperature field of a subduction setup.
+
+    The incoming plate follows a half-space cooling model of age `age_plate`, bent along
+    the slab whose surface is the annulus of radius `ann_outer_radius` swept from the
+    trench down to `slab_tip_angle`. The overriding plate follows a half-space cooling
+    model of age `age_overriding` when `overriding_plate` is "ocean", and the
+    steady-state geotherm of `_continental_geotherm` when it is "continent". The three
+    regions are combined with conditions: the incoming plate covers everything left of
+    the trench, while to its right the slab, where present, replaces the overriding
+    plate. The result is scaled to the dimensionless units of
+    `parameters.temperature_scaling`, then smoothed when `smoothing_params` is given.
+
+    Args:
+      T:
+        The temperature function to initialise
+      overriding_plate:
+        The overriding plate, either "ocean" or "continent"
+      smoothing_params:
+        The keyword arguments of `DiffusiveSmoothingSolver`, applied once `T` is
+        initialised when given. Its `bcs`, that is the temperature boundary conditions
+        of `EnergySolver`, are relabelled after the unknown that the smoothing solver
+        solves for
+
+    Raises:
+      ValueError: `overriding_plate` is neither "ocean" nor "continent"
+    """
     x, y = fd.SpatialCoordinate(T.ufl_domain())
     depth = prms.domain_dims[1] - y
 
     hsr_plate = prms.trench_coords[0] / prms.age_plate
-    hsr_overriding = (prms.domain_dims[0] - prms.trench_coords[0]) / prms.age_overriding
     dist_ann_centre = fd.sqrt(
         (x - prms.ann_centre[0]) ** 2 + (y - prms.ann_centre[1]) ** 2
     )
@@ -30,89 +166,270 @@ def initial_temperature(
     slab_rel_dist = prms.trench_coords[0] + dist_ann_centre * slab_angle
     slab_rel_depth = prms.ann_outer_radius - dist_ann_centre
 
-    T_plate = half_space_cooling_model(
-        prms.T_surf,
-        prms.T_pot,
-        depth * prms.distance_scale,
-        prms.kappa,
-        x / hsr_plate * prms.time_scale,
+    T_plate = _half_space_cooling_model(
+        prms.T_surf, prms.T_pot, depth, prms.kappa, x / hsr_plate
     )
-    T_overriding = half_space_cooling_model(
-        prms.T_surf,
-        prms.T_pot,
-        depth * prms.distance_scale,
-        prms.kappa,
-        (prms.domain_dims[0] - x) / hsr_overriding * prms.time_scale,
+    T_slab = _half_space_cooling_model(
+        prms.T_surf, prms.T_pot, slab_rel_depth, prms.kappa, slab_rel_dist / hsr_plate
     )
-    T_slab = half_space_cooling_model(
-        prms.T_surf,
-        prms.T_pot,
-        slab_rel_depth * prms.distance_scale,
-        prms.kappa,
-        slab_rel_dist / hsr_plate * prms.time_scale,
-    )
+    match overriding_plate:
+        case "ocean":
+            hsr_overriding = (
+                prms.domain_dims[0] - prms.trench_coords[0]
+            ) / prms.age_overriding
+            T_overriding = _half_space_cooling_model(
+                prms.T_surf,
+                prms.T_pot,
+                depth,
+                prms.kappa,
+                (prms.domain_dims[0] - x) / hsr_overriding,
+            )
+        case "continent":
+            T_overriding = _continental_geotherm(depth)
+        case _:
+            raise ValueError(
+                "overriding_plate must be 'ocean' or 'continent', not "
+                f"{overriding_plate!r}"
+            )
 
-    is_slab = fd.And(
-        dist_ann_centre <= prms.ann_outer_radius,
-        y
-        - ((x - prms.ann_centre[0]) / fd.tan(prms.slab_tip_angle) + prms.ann_centre[1])
-        >= 0.0,
+    y_slab_tip = prms.ann_centre[1] + (x - prms.ann_centre[0]) / fd.tan(
+        prms.slab_tip_angle
     )
+    is_slab = fd.And(dist_ann_centre <= prms.ann_outer_radius, y >= y_slab_tip)
     T_not_plate = fd.conditional(is_slab, T_slab, T_overriding)
     T_global = fd.conditional(x <= prms.trench_coords[0], T_plate, T_not_plate)
     T.interpolate(prms.temperature_scaling(T_global))
 
     if smoothing_params is not None:
+        # The smoothing solver inherits the boundary-condition handling of the generic
+        # transport solver, which turns into Dirichlet conditions only the entries
+        # tagged after the unknown it solves for, there named `g`. Temperature
+        # conditions are tagged `T`, so they need relabelling to reach the smoother, on
+        # a copy of the dictionary: the conditions of the caller keep their own tags
+        smoothing_params = dict(smoothing_params)
+        if bcs := smoothing_params.get("bcs"):
+            smoothing_params["bcs"] = {
+                boundary: {"g": values["T"]} for boundary, values in bcs.items()
+            }
         DiffusiveSmoothingSolver(T, **smoothing_params).action(T)
 
 
-def initial_level_set(psi: fd.Function) -> None:
-    surface_plate_coords = [
-        prms.plate_extremity_coords,
-        prms.trench_coords,
-        (prms.trench_coords[0], prms.trench_coords[1] - prms.weak_layer_thickness),
-        (
-            prms.plate_extremity_coords[0],
-            prms.plate_extremity_coords[1] - prms.weak_layer_thickness,
-        ),
-        prms.plate_extremity_coords,
-    ]
-    surface_plate = sl.Polygon(surface_plate_coords)
+def _on_domain_boundary(coords: np.ndarray, tolerance: float) -> np.ndarray:
+    """Flags the polygon vertices located on the boundary of the domain.
 
-    ann_outer_circle = sl.Point(prms.ann_centre).buffer(prms.ann_outer_radius)
-    ann_inner_circle = sl.Point(prms.ann_centre).buffer(
-        prms.ann_outer_radius - prms.weak_layer_thickness
+    Args:
+      coords:
+        An array of shape (N, 2) holding the polygon vertex coordinates
+      tolerance:
+        Absolute distance below which a vertex is deemed to lie on the boundary
+
+    Returns:
+      A boolean array flagging the vertices located on the domain boundary
+    """
+    on_boundary = np.zeros(len(coords), dtype=bool)
+    for axis, length in enumerate(prms.domain_dims):
+        # rtol is disabled so that the tolerance remains an absolute distance
+        on_boundary |= np.isclose(coords[:, axis], 0.0, atol=tolerance, rtol=0.0)
+        on_boundary |= np.isclose(coords[:, axis], length, atol=tolerance, rtol=0.0)
+
+    return on_boundary
+
+
+def _shapely_interface(
+    polygon: sl.Polygon,
+    plate_corner_coords: tuple[float, float],
+    psi: fd.Function,
+    epsilon: fd.Function,
+) -> None:
+    """Initialises a level set from a Shapely polygon spanning a material phase.
+
+    The polygon outline is split into the material interface, that is the portion of the
+    outline that does not lie on the domain boundary and from which the signed distance
+    is computed, and the remaining vertices, which close the enclosed region along the
+    domain boundary. The split is inferred from the geometry rather than from the vertex
+    ordering of Shapely's rings, which depends on the operations that generated them.
+    Only the exterior ring is considered, so a polygon with holes is rejected.
+
+    Args:
+      polygon:
+        A Shapely polygon outlining the material phase
+      plate_corner_coords:
+        Coordinates of the plate corner, used to verify that the polygon is the expected
+        one
+      psi:
+        A Firedrake function for the level-set field
+      epsilon:
+        A Firedrake function holding the interface thickness values
+
+    Raises:
+      ValueError: The polygon has holes, the plate corner is not a polygon vertex, the
+        polygon covers the whole domain boundary, or the split does not enclose the
+        original polygon
+    """
+    if polygon.interiors:
+        raise ValueError(
+            "Polygon holes are not supported, as the interface is built from the "
+            "exterior ring alone."
+        )
+
+    tolerance = BOUNDARY_TOL * max(prms.domain_dims)
+
+    # Closed ring, from which Shapely repeats the first vertex as the last one
+    coords = np.asarray(polygon.exterior.coords)[:-1]
+    n_vertices = len(coords)
+
+    # The plate corner must be a polygon vertex, or the geometry is not the expected one
+    on_corner = np.all(
+        np.isclose(coords, plate_corner_coords, atol=tolerance, rtol=0.0), axis=1
     )
-    annulus = ann_outer_circle.difference(ann_inner_circle)
+    if not on_corner.any():
+        raise ValueError("Plate corner coordinates are not a polygon vertex.")
 
-    slab_tip_triangle_coords = [
-        prms.trench_coords,
-        (
-            prms.trench_coords[0] + prms.ann_outer_radius * np.tan(prms.slab_tip_angle),
-            prms.trench_coords[1],
-        ),
-        prms.ann_centre,
-        prms.trench_coords,
-    ]
-    slab_tip_triangle = sl.Polygon(slab_tip_triangle_coords)
+    on_boundary = _on_domain_boundary(coords, tolerance)
+    if on_boundary.all():
+        raise ValueError("The polygon must extend into the domain interior.")
 
-    weak_layer_polygon = surface_plate.union(annulus.intersection(slab_tip_triangle))
-    # Coordinates start at the trench and follow the slab first
-    weak_layer_polygon_coords = np.asarray(weak_layer_polygon.exterior.coords)
-    ([plate_extremity_index],) = np.all(
-        weak_layer_polygon_coords == prms.plate_extremity_coords, axis=1
-    ).nonzero()
-    weak_layer_interface_coords = weak_layer_polygon_coords[:plate_extremity_index]
-    weak_layer_interface = sl.LineString(weak_layer_interface_coords)
+    # A polygon segment lies on the domain boundary when both of its vertices do, so the
+    # interface is the longest run of segments off the boundary and the split is cyclic
+    segments_on_boundary = on_boundary & np.roll(on_boundary, -1)
+    start, n_interface_segments = longest_run(~segments_on_boundary)
 
-    boundary_coordinates = weak_layer_polygon_coords[plate_extremity_index:]
+    # Rotating the vertices so that the interface comes first turns that split into two
+    # slices. The rotated ring visits every vertex once and then repeats its first one,
+    # which closes it: the interface takes the vertices of its own segments, and the
+    # boundary run takes those left before the repeat. That repeat also closes the
+    # interface itself when it spans the whole outline
+    rolled = coords[(start + np.arange(n_vertices + 1)) % n_vertices]
+    n_interface_vertices = n_interface_segments + 1
+    interface_coords = rolled[:n_interface_vertices]
+    boundary_coords = rolled[n_interface_vertices:-1]
+    if not len(boundary_coords):  # The outline closes through the interface's own ends
+        boundary_coords = interface_coords[:1]
 
-    epsilon = interface_thickness(psi.function_space(), min_cell_edge_length=True)
-    epsilon = MPI.COMM_WORLD.allreduce(epsilon.dat.data_ro.min(), MPI.MIN)
+    # Check the split encloses the original polygon before initialising the level set
+    enclosed_side = sl.Polygon(np.vstack((interface_coords, boundary_coords)))
+    if not np.isclose(enclosed_side.area, polygon.area, rtol=1e-6, atol=0.0):
+        raise ValueError(
+            "Interface and boundary coordinates do not enclose the original polygon."
+        )
+
     assign_level_set_values(
         psi,
         epsilon,
         interface_geometry="shapely",
-        interface=weak_layer_interface,
-        boundary_coordinates=boundary_coordinates,
+        interface=sl.LineString(interface_coords),
+        boundary_coordinates=boundary_coords,
     )
+
+
+def _material_geometries() -> dict[str, tuple[sl.Polygon, tuple[float, float]]]:
+    """Builds the polygon and plate corner of the interface of each material phase.
+
+    Only the phases listed in `parameters.materials` are built. Crustal layers and the
+    continental lithosphere are stacked downwards from the surface, each spanning from
+    the surface down to its own depth minus the phases above it, so that a phase omitted
+    from `parameters.materials` is absorbed by the phase below it rather than leaving a
+    gap in the material map.
+
+    Returns:
+      A dictionary keyed by material name, holding the Shapely polygon outlining the
+      phase and the coordinates of its plate corner, that is the vertex where the
+      interface meets the domain boundary and the phase begins
+    """
+    domain_width, domain_height = prms.domain_dims
+    trench_x, trench_y = prms.trench_coords
+
+    ann_outer_circle = sl.Point(prms.ann_centre).buffer(
+        prms.ann_outer_radius, quad_segs=QUAD_SEGS
+    )
+    geometries: dict[str, tuple[sl.Polygon, tuple[float, float]]] = {}
+
+    # Surface of the incoming plate, extended along the slab down to its tip
+    if "weak layer" in prms.materials:
+        annulus = ann_outer_circle.difference(
+            sl.Point(prms.ann_centre).buffer(
+                prms.ann_outer_radius - prms.weak_layer_thickness,
+                quad_segs=QUAD_SEGS,
+            )
+        )
+        slab_tip_offset = prms.ann_outer_radius * np.tan(prms.slab_tip_angle)
+        slab_tip_triangle = sl.Polygon(
+            [
+                (trench_x, trench_y),
+                (trench_x + slab_tip_offset, trench_y),
+                prms.ann_centre,
+                (trench_x, trench_y),
+            ]
+        )
+        surface_plate = sl.box(
+            0.0, trench_y - prms.weak_layer_thickness, trench_x, trench_y
+        )
+        geometries["weak layer"] = (
+            surface_plate.union(annulus.intersection(slab_tip_triangle)),
+            (0.0, trench_y),
+        )
+
+    # Crustal layers and continental lithosphere, stacked downward from the surface. The
+    # depths, rather than the declaration order of `layer_depths`, define the stack that
+    # the loop below walks, so that a phase declared out of order cannot break it
+    depth_above = 0.0
+    for material in sorted(
+        (phase for phase in prms.layer_depths if phase in prms.materials),
+        key=prms.layer_depths.get,
+    ):
+        polygon = sl.box(
+            trench_x,
+            domain_height - prms.layer_depths[material],
+            domain_width,
+            domain_height,
+        )
+        if depth_above:  # Remove the phases stacked above this one
+            polygon = polygon.difference(
+                sl.box(
+                    trench_x, domain_height - depth_above, domain_width, domain_height
+                )
+            )
+        geometries[material] = (
+            polygon.difference(ann_outer_circle),
+            (domain_width, domain_height - depth_above),
+        )
+        depth_above = prms.layer_depths[material]
+
+    return geometries
+
+
+def initial_level_sets(psi: list[fd.Function]) -> None:
+    """Initialises the level-set fields from the materials requested in the parameters.
+
+    The fields are assigned following the order of `parameters.materials`, whose first
+    entry is the background phase and therefore requires no level set.
+
+    Args:
+      psi:
+        The level-set fields, one per material phase excluding the background phase
+
+    Raises:
+      ValueError: A requested material has no interface construction, or the number of
+        level-set fields does not match the number of requested materials
+    """
+    phases = prms.materials[1:]  # The first entry is the background phase
+    if len(psi) != len(phases):
+        raise ValueError(
+            f"Expected one level-set field per requested material {list(phases)}, "
+            f"received {len(psi)}."
+        )
+    if not psi:  # A single-material setup requires no level set
+        return
+
+    geometries = _material_geometries()
+    if unknown := [material for material in phases if material not in geometries]:
+        raise ValueError(
+            f"No interface construction for material(s) {unknown}. Material names must "
+            "match those built by `_material_geometries`, and the background phase "
+            "must be listed first in `parameters.materials`."
+        )
+
+    epsilon = interface_thickness(psi[0].function_space(), min_cell_edge_length=True)
+    for level_set, material in zip(psi, phases):
+        polygon, plate_corner_coords = geometries[material]
+        _shapely_interface(polygon, plate_corner_coords, level_set, epsilon)

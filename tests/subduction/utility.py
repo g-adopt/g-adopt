@@ -1,17 +1,52 @@
+from itertools import groupby
+
 import firedrake as fd
-import gmsh
-from ufl.core.operator import Operator
+import numpy as np
+from ufl.core.expr import Expr
 
 
-def clip_expression(
-    expr: Operator, minimum: float | Operator, maximum: float | Operator
-) -> Operator:
+def clip_expression(expr: Expr, minimum: float | Expr, maximum: float | Expr) -> Expr:
+    """Clamps an expression to an interval.
+
+    Args:
+      expr:
+        The expression to clamp
+      minimum:
+        The lower bound, applied first
+      maximum:
+        The upper bound
+
+    Returns:
+      The expression restricted to the interval its bounds delimit
+    """
     return fd.min_value(fd.max_value(expr, minimum), maximum)
 
 
 def generate_mesh(
     domain_dims: tuple[float, float], mesh_layers: dict[str, float | list[float]]
 ) -> None:
+    """Writes a layered triangulation of a rectangular domain with Gmsh.
+
+    The domain is built upwards from its base, one extrusion per layer, so that the
+    first thickness and vertical resolution describe the bottom layer. Gmsh is imported
+    here, rather than with the other imports, so that a run generating its mesh with
+    Firedrake does not require it. The mesh is written to `mesh.msh`, in the working
+    directory.
+
+    Args:
+      domain_dims:
+        The width and height of the domain
+      mesh_layers:
+        The layer thicknesses and vertical resolutions, bottom layer first, and the
+        horizontal resolution, all in the units of `domain_dims`
+
+    Raises:
+      ValueError: The layer lists differ in length or are empty, or a thickness or a
+        resolution is not positive
+      RuntimeError: Gmsh does not return the entities an extrusion creates
+    """
+    import gmsh
+
     thicknesses = mesh_layers["thickness"]
     vertical_resolutions = mesh_layers["vertical_resolution"]
     if len(thicknesses) != len(vertical_resolutions):
@@ -74,13 +109,48 @@ def generate_mesh(
     gmsh.finalize()
 
 
-def half_space_cooling_model(
-    T_cold: float, T_hot: float, depth: Operator, kappa: float, age: float
-) -> Operator:
-    hscm = T_cold + (T_hot - T_cold) * fd.erf(depth / 2 / fd.sqrt(kappa * age))
+def longest_run(flags: np.ndarray) -> tuple[int, int]:
+    """Locates the longest cyclic run of True entries in a boolean array.
 
-    return fd.conditional(fd.eq(age, 0.0), T_hot, hscm)
+    The array is treated as circular, so a run may wrap from its end to its start.
+    Scanning it twice makes every wrapping run appear whole, at the cost of seeing each
+    run that does not wrap twice, which leaves the longest run unaffected.
+
+    Args:
+      flags:
+        The boolean array to scan
+
+    Returns:
+      The index of the first entry of the longest run and the number of entries it holds
+    """
+    n_entries = len(flags)
+    best_start, best_length = 0, 0
+    position = 0
+    for is_true, run in groupby(np.concatenate([flags, flags])):
+        length = len(list(run))
+        if is_true:
+            # An array of nothing but True entries gives a single run spanning both
+            # copies, which the clip brings back to the length of the array
+            run_length = min(length, n_entries)
+            if run_length > best_length:
+                best_start, best_length = position % n_entries, run_length
+        position += length
+
+    return best_start, best_length
 
 
-def tensor_second_invariant(tensor: Operator, regularisation: float = 0.0) -> Operator:
+def tensor_second_invariant(tensor: Expr, regularisation: float = 0.0) -> Expr:
+    """Evaluates the second invariant of a tensor, bounded away from zero.
+
+    Args:
+      tensor:
+        The tensor whose second invariant is taken
+      regularisation:
+        A value in the units of the invariant that floors the result, so that a rheology
+        dividing by it never divides by zero
+
+    Returns:
+      The square root of half the double contraction of the tensor with itself, plus the
+      square of `regularisation`
+    """
     return fd.sqrt(fd.inner(tensor, tensor) / 2.0 + regularisation**2.0)
