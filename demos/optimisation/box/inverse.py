@@ -594,12 +594,20 @@ def main(argv=None):
             f.save_function(final, name="Control")
 
 
+# The flags that a two-stage run takes from its SPEC or ignores; giving one is refused, so
+# that nothing is ignored without a message.
 TWO_STAGE_FLAGS = {"prior_L": None, "surface": "free", "alpha_u": 0.0,
                    "initial_radius": 1e-2, "krylov_max_it": 20, "hessian": "full",
                    "tao_opt": [], "optimiser": "rol-lbfgs", "length_schedule": None,
                    "continuation": None, "reg_beta": None, "deflate": None,
                    "j0_rescale": False, "rol_opt": [], "rol_shift": 0.0,
-                   "prior_L_h": None, "prior_L_v": None}
+                   "prior_L_h": None, "prior_L_v": None, "metric_alpha_d": None,
+                   "metric_alpha_s": None, "initial_guess_walls": False,
+                   "bnk_shift": "identity", "krylov_rtol": None, "krylov_ew": False,
+                   "tr_norm": "nodal", "no_riesz_j0": False, "prior_mean": "true-average",
+                   "reg_L": None, "schedule": None, "stage_w0": None, "stage_work": None,
+                   "stage_iterations": None, "stage_rtol": None, "stage_stall_ratio": None,
+                   "gn_switch_it": 5, "gn_switch_gtol": 0.0}
 
 
 def main_two_stage(args, output):

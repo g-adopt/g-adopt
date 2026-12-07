@@ -206,3 +206,51 @@ def test_rayleigh_quotients_of_exact_eigenvectors():
     q, r = spectrum.rayleigh(V, H @ V, A @ V, lambda X: np.linalg.solve(A, X))
     assert np.allclose(q, lam, rtol=1e-10)
     assert np.max(r) < 1e-10
+
+
+# ---- inverse.py --two-stage (read from the source: inverse.py imports Firedrake) ----
+
+def inverse_defaults():
+    """The default of every command-line flag of inverse.py and gauss_newton.py, by dest."""
+    import ast
+    out = {}
+    here = Path(__file__).resolve().parent
+    for name in ("inverse.py", "gauss_newton.py"):
+        tree = ast.parse((here / name).read_text())
+        for node in ast.walk(tree):
+            if (isinstance(node, ast.Call) and getattr(node.func, "attr", "") == "add_argument"
+                    and node.args and isinstance(node.args[0], ast.Constant)
+                    and node.args[0].value.startswith("--")):
+                keywords = {k.arg: k.value for k in node.keywords}
+                dest = node.args[0].value[2:].replace("-", "_")
+                if "default" in keywords:
+                    out[dest] = ast.literal_eval(keywords["default"])
+                elif getattr(keywords.get("action"), "value", None) == "store_true":
+                    out[dest] = False
+                else:
+                    out[dest] = None
+    return out, tree
+
+
+def two_stage_flags():
+    import ast
+    tree = ast.parse((Path(__file__).resolve().parent / "inverse.py").read_text())
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and node.targets[0].id == "TWO_STAGE_FLAGS":
+            return ast.literal_eval(node.value)
+
+
+def test_two_stage_flags_hold_the_argparse_defaults():
+    defaults, _ = inverse_defaults()
+    flags = two_stage_flags()
+    for key, value in flags.items():
+        assert defaults[key] == value, key
+
+
+def test_two_stage_refuses_every_flag_it_does_not_read():
+    defaults, _ = inverse_defaults()
+    # read by main_two_stage (common settings of both stages) or output flags
+    used = {"checkpoint", "window", "max_it", "riesz", "alpha_d", "alpha_s", "initial_guess",
+            "prior_sigma", "wall_treatment", "prior_wall_bc", "work_budget", "gradient_rtol",
+            "output", "save_control", "two_stage"}
+    assert set(defaults) - used == set(two_stage_flags())
