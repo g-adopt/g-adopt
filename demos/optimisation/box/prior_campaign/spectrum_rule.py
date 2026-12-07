@@ -34,6 +34,18 @@ Rules, in order:
    0.00098 of the T runs; the full over Gauss-Newton curvature of curvature of the full Hessian; the Ritz
    values of the first long Gauss-Newton solve of G-L22 beside ``lambda_i(L22)``.
 
+Part 5, item B4a (NOTES/team/next-ideas/PLAN-5.md section 10.2):
+
+    python spectrum_rule.py probe --i-truth probe-I-truth.json \
+        [--i-first probe-I-first.json] [--tu-truth probe-TU-truth.json] [--json b4a.json]
+
+``r_1 = RQ_I(v_1) / lambda_1(T)`` at the truth, with ``v_1`` the first Ritz vector of the
+free-slip spectrum S-T and ``RQ_I`` the Rayleigh quotient of the imposed model's
+Gauss-Newton Hessian (``spectrum.py probe``): "removed" for ``r_1 <= 0.1``, "not
+removed" for ``r_1 >= 0.5``, "partly" between. ``r_1`` does not depend on the metric. The
+readings: ``RQ_TU(v_i) / lambda_i`` at the truth (the velocity term adds curvature, so
+at least 1), i = 1 against i = 2..10, and ``RQ_I(v_i) / lambda_i`` at the first guess.
+
 Only the standard library is used.
 """
 
@@ -280,6 +292,78 @@ def report(out):
     return "\n".join(lines)
 
 
+PROBE_REMOVED = 0.1
+PROBE_NOT_REMOVED = 0.5
+
+
+def probe_ratios(probe):
+    """``RQ(v_i) / lambda_i`` of a probe output against the eigenvalues of its vectors."""
+    return [q / lam for q, lam in zip(probe["rayleigh_quotients"],
+                                      probe["vectors_eigenvalues"])]
+
+
+def probe_class(r_1):
+    if r_1 <= PROBE_REMOVED:
+        return "removed"
+    if r_1 >= PROBE_NOT_REMOVED:
+        return "not removed"
+    return "partly"
+
+
+def probe_rule(i_truth, i_first=None, tu_truth=None):
+    """The B4a rule and readings.
+
+    Raises:
+        RuleError: when the I-truth probe is not of model I at the truth with vectors of
+        model T at the truth.
+    """
+    if (i_truth.get("model") != "I" or i_truth.get("point") != "truth"
+            or i_truth.get("vectors_model") != "T" or i_truth.get("vectors_point") != "truth"):
+        raise RuleError("the I-truth probe must apply model I at the truth to the vectors "
+                        "of model T at the truth")
+    r = probe_ratios(i_truth)
+    out = {"r_1": r[0], "class": probe_class(r[0]), "I_truth_ratios": r,
+           "lambda_1_T": i_truth["vectors_eigenvalues"][0]}
+    if tu_truth is not None:
+        tu = probe_ratios(tu_truth)
+        out["TU_truth_ratios"] = tu
+        out["TU_first_against_rest"] = (tu[0], min(tu[1:]) if len(tu) > 1 else None,
+                                        max(tu[1:]) if len(tu) > 1 else None)
+        out["TU_at_least_one"] = all(v >= 1.0 for v in tu)
+    if i_first is not None:
+        out["I_first_ratios"] = probe_ratios(i_first)
+    return out
+
+
+def probe_report(out):
+    lines = [f"B4a: r_1 = RQ_I(v_1) / lambda_1(T) = {out['r_1']:.4g} "
+             f"(lambda_1(T) {out['lambda_1_T']:.4g}): {out['class']}"]
+    if "TU_truth_ratios" in out:
+        first, lo, hi = out["TU_first_against_rest"]
+        lines.append(f"TU at the truth: RQ_TU(v_1)/lambda_1 {first:.4g}; i = 2..10 from "
+                     f"{lo:.4g} to {hi:.4g}; all at least 1: {out['TU_at_least_one']}")
+    if "I_first_ratios" in out:
+        lines.append("I at the first guess: RQ_I(v_i)/lambda_i "
+                     + ", ".join(f"{v:.3g}" for v in out["I_first_ratios"]))
+    return "\n".join(lines)
+
+
+def probe_main(argv):
+    p = argparse.ArgumentParser(description="B4a: the probe rule of part 5")
+    p.add_argument("--i-truth", required=True)
+    p.add_argument("--i-first", default=None)
+    p.add_argument("--tu-truth", default=None)
+    p.add_argument("--json", default=None)
+    args = p.parse_args(argv)
+    out = probe_rule(load(args.i_truth), load(args.i_first) if args.i_first else None,
+                     load(args.tu_truth) if args.tu_truth else None)
+    print(probe_report(out))
+    if args.json:
+        with open(args.json, "w") as f:
+            json.dump(out, f, indent=1)
+    return 0
+
+
 def parse_spectrum(text):
     length, sep, path = text.partition("=")
     if not sep:
@@ -288,6 +372,9 @@ def parse_spectrum(text):
 
 
 def main(argv=None):
+    argv = sys.argv[1:] if argv is None else list(argv)
+    if argv and argv[0] == "probe":
+        return probe_main(argv[1:])
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     p.add_argument("--spectrum", action="append", default=[], metavar="L=PATH")
     p.add_argument("--truth", default=None)

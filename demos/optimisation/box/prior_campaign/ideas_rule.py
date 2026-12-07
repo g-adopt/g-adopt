@@ -226,9 +226,12 @@ def planned_schedule(spec, beta_json):
     return beta_json["schedules"][reg["schedule"]]
 
 
-def row_messages(name, record, beta_json):
-    """The checks on the rows: the parts of J, beta per row, the order of the stages."""
-    spec = ARMS[name]
+def row_messages(name, record, beta_json, spec=None):
+    """The checks on the rows: the parts of J, beta per row, the order of the stages.
+
+    ``spec`` replaces ``ARMS[name]`` (the true-mean arms of part 5, ``part5_rule.py``).
+    """
+    spec = ARMS[name] if spec is None else spec
     messages = []
     rows = record["iterations"]
     for row in rows:
@@ -267,11 +270,15 @@ def row_messages(name, record, beta_json):
     return messages
 
 
-def validity(name, record, beta_json=None, tiny=False):
-    """Why the record of arm ``name`` does not count; empty when it counts."""
-    if name not in ARMS:
+def validity(name, record, beta_json=None, tiny=False, spec=None):
+    """Why the record of arm ``name`` does not count; empty when it counts.
+
+    ``spec`` (an arm in the form of ``ARMS``) replaces ``ARMS[name]``; part 5 checks its
+    arms G-B-T and G-CL-T this way (PLAN-5.md section 3.3).
+    """
+    if spec is None and name not in ARMS:
         return pr.validity(name, record, tiny=tiny)
-    spec = ARMS[name]
+    spec = ARMS[name] if spec is None else spec
     messages = []
     if not record.get("iterations"):
         return ["the record has no iteration row"]
@@ -333,7 +340,7 @@ def validity(name, record, beta_json=None, tiny=False):
             messages.append(f"TAO options {options!r}, the arm has {spec['tao_options']!r}")
     elif record.get("tao_options"):
         messages.append(f"a ROL arm with TAO options {record['tao_options']!r}")
-    messages += row_messages(name, record, beta_json)
+    messages += row_messages(name, record, beta_json, spec)
     messages += [f"recording error: {e}" for e in record.get("recording_errors") or []]
     return messages
 

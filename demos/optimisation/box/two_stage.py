@@ -214,7 +214,14 @@ def run_two_stage(spec, build, run_kwargs, record_settings, output=None, metadat
         recorder.stop_reason = ""
         recorder.stage_reason = None
         start_work, start_rows = recorder.work(), len(recorder.iterations)
-        counts = {"forward": recorder.forward, "adjoint": recorder.adjoint}
+        counts = {"forward": recorder.forward, "adjoint": recorder.adjoint,
+                  "hessian": recorder.hessian, "gn_hessian": recorder.gn_hessian}
+        # Where the call times of this stage start: the rule prices each stage with the
+        # times of its own model (the taping run has no entry in forward_times).
+        times = {"forward": len(recorder.forward_times),
+                 "gradient": len(recorder.gradient_times),
+                 "hessian": len(recorder.hessian_times),
+                 "gn_hessian": len(recorder.gn_hessian_times)}
         monitor = None if final else stage_rule.StageMonitor(
             stage_rule.kind_of(stage["optimiser"]), start_work,
             end_work=float(spec["switch_work"]), **stage_rule.LENGTH_LIMITS)
@@ -230,7 +237,7 @@ def run_two_stage(spec, build, run_kwargs, record_settings, output=None, metadat
                         "optimiser": stage["optimiser"], "final": final,
                         "start_work": start_work, "end_work": recorder.work(),
                         "start_radius": stage["initial_radius"], "start_counts": counts,
-                        "rows": len(rows),
+                        "start_times": times, "rows": len(rows),
                         "reason": recorder.stage_reason or recorder.stop_reason})
         recorder.write()
         if not final and (recorder.over_budget()

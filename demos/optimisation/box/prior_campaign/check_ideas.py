@@ -57,9 +57,9 @@ def _say(ok, name, value, threshold):
 # Records (standard library)
 # ---------------------------------------------------------------------------------
 
-def metric_failures(arm, record):
+def metric_failures(arm, record, spec=None):
     """The coefficients of the metric that the problem built, against the arm."""
-    spec = ir.ARMS[arm]
+    spec = ir.ARMS[arm] if spec is None else spec
     prior = record.get("prior") or {}
     if spec["L_h"] is not None:
         planned = {"form_c_d": 2.0 / SIGMA ** 2, "form_c_h": 2.0 * spec["L_h"] ** 2 / SIGMA ** 2,
@@ -76,14 +76,17 @@ def metric_failures(arm, record):
     return out
 
 
-def check_run(arm, record, view, log, beta_json=None, tiny=False):
-    """The checks of one run of the second box study against its arm."""
-    spec = ir.ARMS[arm]
+def check_run(arm, record, view, log, beta_json=None, tiny=False, spec=None):
+    """The checks of one run of the second box study against its arm.
+
+    ``spec`` replaces ``ir.ARMS[arm]`` (part-5 arms in the form of ``ir.ARMS``).
+    """
+    spec = ir.ARMS[arm] if spec is None else spec
     failures, info = [], []
     rows = record.get("iterations") or []
     if not rows:
         return {"failures": ["no iteration row"], "info": info}
-    failures += [f"setting: {m}" for m in ir.validity(arm, record, beta_json, tiny)]
+    failures += [f"setting: {m}" for m in ir.validity(arm, record, beta_json, tiny, spec)]
     kind = pr.ur.end_kind(record.get("stop_reason"))
     info.append(f"stop reason {record.get('stop_reason')!r} ({kind}), {len(rows)} rows")
     if kind == "cut":
@@ -94,7 +97,7 @@ def check_run(arm, record, view, log, beta_json=None, tiny=False):
                      for g in record.get("gradients") or []), default=None)
     if deviation != 0.0:
         failures.append(f"largest wall deviation {deviation!r}, the walls are pinned")
-    failures += metric_failures(arm, record)
+    failures += metric_failures(arm, record, spec)
     # Only the part-2 records come from the code of DECISIONS item 34; parts 3 and 4
     # ran before it and hold no lateral error.
     if spec["part"] == 2 and not ir.has_lateral(record):

@@ -206,3 +206,50 @@ def test_repeated_ritz_values_of_t_gn_r_are_merged():
     merged = sr.distinct(raw)
     assert len(merged) <= len(raw)
     assert all(abs(a - b) > sr.RITZ_MERGE_RTOL * abs(a) for a, b in zip(merged, merged[1:]))
+
+
+# ---- part 5, B4a: the probe rule ----
+
+S_T = Path(os.path.expanduser("~/runs/next-ideas/part1/S-T/second.json"))
+
+
+def probe_json(model, point, quotients, eigenvalues, vectors_model="T", vectors_point="truth"):
+    return {"model": model, "point": point, "vectors_model": vectors_model,
+            "vectors_point": vectors_point, "rayleigh_quotients": list(quotients),
+            "vectors_eigenvalues": list(eigenvalues)}
+
+
+def test_probe_equal_to_the_t_eigenvalues_is_not_removed():
+    if not S_T.exists():
+        pytest.skip(f"{S_T} absent")
+    lam = json.loads(S_T.read_text())["eigenvalues"][:10]
+    out = sr.probe_rule(probe_json("I", "truth", lam, lam))
+    assert out["r_1"] == 1.0 and out["class"] == "not removed"
+
+
+@pytest.mark.parametrize("r, cls", [(0.034, "removed"), (0.1, "removed"), (0.2, "partly"),
+                                    (0.5, "not removed")])
+def test_probe_classes(r, cls):
+    lam = [4.63e7, 3.2e5, 1.1e4]
+    out = sr.probe_rule(probe_json("I", "truth", [r * lam[0]] + lam[1:], lam))
+    assert out["class"] == cls
+
+
+def test_probe_tu_readings_and_refusal():
+    lam = [4.63e7, 3.2e5, 1.1e4]
+    tu = probe_json("TU", "truth", [1.2 * v for v in lam], lam)
+    out = sr.probe_rule(probe_json("I", "truth", [0.03 * lam[0]] + lam[1:], lam),
+                        tu_truth=tu)
+    assert out["TU_at_least_one"] and out["TU_first_against_rest"][0] == pytest.approx(1.2)
+    with pytest.raises(sr.RuleError):
+        sr.probe_rule(probe_json("TU", "truth", lam, lam))
+    with pytest.raises(sr.RuleError):
+        sr.probe_rule(probe_json("I", "truth", lam, lam, vectors_point="first-guess"))
+
+
+def test_probe_main(tmp_path, capsys):
+    lam = [4.63e7, 3.2e5]
+    path = tmp_path / "p.json"
+    path.write_text(json.dumps(probe_json("I", "truth", [0.04 * lam[0], lam[1]], lam)))
+    assert sr.main(["probe", "--i-truth", str(path), "--json", str(tmp_path / "o.json")]) == 0
+    assert "removed" in capsys.readouterr().out
