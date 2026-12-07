@@ -1,0 +1,34 @@
+{
+ "name": "V-GG",
+ "switch_work": 200.0,
+ "stages": [
+  {
+   "arm": "G-I",
+   "model": "I",
+   "optimiser": "tao-bnls-riesz",
+   "prior_L": 0.22071129807892717,
+   "initial_radius": 12.8,
+   "krylov_max_it": 100,
+   "hessian": "gn",
+   "tao_options": {
+    "tao_bnk_imax": "0"
+   },
+   "surface": "imposed",
+   "alpha_u": 0.0
+  },
+  {
+   "arm": "G-TU",
+   "model": "TU",
+   "optimiser": "tao-bnls-riesz",
+   "prior_L": 0.22071129807892717,
+   "initial_radius": 12.8,
+   "krylov_max_it": 100,
+   "hessian": "gn",
+   "tao_options": {
+    "tao_bnk_imax": "0"
+   },
+   "surface": "free",
+   "alpha_u": 0.1
+  }
+ ]
+}

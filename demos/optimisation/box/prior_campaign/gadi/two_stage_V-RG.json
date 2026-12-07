@@ -1,0 +1,32 @@
+{
+ "name": "V-RG",
+ "switch_work": 200.0,
+ "stages": [
+  {
+   "arm": "R-I",
+   "model": "I",
+   "optimiser": "rol-lbfgs",
+   "prior_L": 0.0,
+   "initial_radius": 0.04476205496665118,
+   "krylov_max_it": 20,
+   "hessian": null,
+   "tao_options": null,
+   "surface": "imposed",
+   "alpha_u": 0.0
+  },
+  {
+   "arm": "G-TU",
+   "model": "TU",
+   "optimiser": "tao-bnls-riesz",
+   "prior_L": 0.22071129807892717,
+   "initial_radius": 12.8,
+   "krylov_max_it": 100,
+   "hessian": "gn",
+   "tao_options": {
+    "tao_bnk_imax": "0"
+   },
+   "surface": "free",
+   "alpha_u": 0.1
+  }
+ ]
+}

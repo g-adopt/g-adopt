@@ -204,7 +204,7 @@ def planned_sigma(name, sigma_rule):
     return sigma
 
 
-def validity(name, record, sigma_rule=None, tiny=False):
+def validity(name, record, sigma_rule=None, tiny=False, spec=None):
     """Why the record of arm ``name`` does not count; empty when it counts.
 
     Args:
@@ -213,8 +213,10 @@ def validity(name, record, sigma_rule=None, tiny=False):
         sigma_rule: sigma of the Gauss-Newton rule, for Q-L22-S.
         tiny: the 40-iteration gate runs on the tiny state; window, budget,
             iteration limit, gradient test and reference state are then not checked.
+        spec: an arm in the form of ``ARMS`` that replaces ``ARMS[name]`` (the arms of
+            part 5 built on path-study arms, ``part5_rule.py``).
     """
-    spec = ARMS[name]
+    spec = ARMS[name] if spec is None else spec
     messages = []
     if not record.get("iterations"):
         return ["the record has no iteration row"]
@@ -227,7 +229,7 @@ def validity(name, record, sigma_rule=None, tiny=False):
         messages.append(f"initial_radius is {record.get('initial_radius')!r}, the arm has "
                         f"{spec['initial_radius']!r}")
     prior = record.get("prior") or {}
-    sigma = planned_sigma(name, sigma_rule)
+    sigma = spec["sigma"] if spec["sigma"] != "rule" else planned_sigma(name, sigma_rule)
     if prior.get("sigma") != sigma or prior.get("L") != spec["L"]:
         messages.append(f"prior sigma {prior.get('sigma')!r} and L {prior.get('L')!r}, the "
                         f"arm has {sigma!r} and {spec['L']!r} (exact doubles)")
