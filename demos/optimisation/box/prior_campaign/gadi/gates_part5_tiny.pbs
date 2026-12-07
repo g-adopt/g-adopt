@@ -3,18 +3,22 @@
 #
 #   G0a  tiny TAO and ROL against the path-study code (PARENT_CODE), bitwise
 #   G0d  R-C and G-C tiny continuation runs against the part-2 code (PART2_CODE), bitwise
-#   L1   tiny R-AL, N-AL, G-AL with small end works; a tiny R-AL with the stall test 0.0
+#   L1   tiny R-AL, N-AL, G-AL with small end works (stage checks and record checks of
+#        the length arms); a tiny R-AL with the stall test 0.0
 #   T1   tiny G-B-T and G-CL-T (40 iterations, the fallback schedule); record checks
 #   Q1   BQNKLS with --j0-rescale: B^-1 v against a fresh LMVM matrix, negative control
 #   Q2   tiny Q-J (40 iterations): j0_scale, no unused TAO option, forward = adjoint steps
 #   A3   tiny A-20-1 and A-025-025: coefficients and record checks
 #   V1   tiny V-RG, V-GG and H-TU with a switch at work 6: record checks of the switch
 #   V2   J of the stage-2 tape at a moved control against an off-tape TU run
-#   D1   tiny R-D1 with gamma 0 against the R-L2 flags, 10 iterations, bitwise
+#   D1   tiny R-D1 with gamma 0 against the R-L2 flags, 10 iterations, bitwise; record
+#        checks of R-D1
 #   D2   the deflated Riesz map
 #   P2   the first pass of model I does not depend on L
 #   P3   the refusals of spectrum.py second and probe
 #   R0   check_replay.py on two tiny runs of the same flags
+#   PC   spectrum.py probe --point control with the saved control of R0 (the R-D1
+#        pre-check path)
 #
 # Every check runs even when an earlier one fails; gates.status lists the exit status of
 # each check and ends with "complete <0 or 1>".
@@ -22,10 +26,11 @@
 # Usage (through submit_part5.sh gates-tiny):
 #   qsub -v CODE=<code copy>,OUT=<part5>/gates-tiny,ENV_FILE=<file> gates_part5_tiny.pbs
 #
-# 12 GB bills 3 cores (6 SU per hour); about 1.5 h expected, 3 h is the limit.
+# 12 GB bills 3 cores (6 SU per hour); about 2.2 to 2.5 h expected (tiny arms take 5 to
+# 10 min each), 4 h is the limit (REVIEW-IMPL-5, C1).
 #PBS -P au88
 #PBS -q normal
-#PBS -l ncpus=1,mem=12GB,walltime=03:00:00
+#PBS -l ncpus=1,mem=12GB,walltime=04:00:00
 #PBS -l storage=gdata/nm03+scratch/nm03+scratch/q97+gdata/fp50
 #PBS -l wd
 #PBS -j oe
@@ -103,19 +108,22 @@ for arm in R-C G-C; do
         "g0d-$arm-new.json" --rows both --all-fields --solves
 done
 
-# ---- L1: length stages ----
+# ---- L1: length stages (the arm's own Krylov cap, so the record checks apply) ----
 for arm in R-AL N-AL G-AL; do
     mapfile -t ARGS < <(part5_args "$arm")
     final=0.1
     [ "$arm" = R-AL ] && final=0
-    extra=("${TINYOPT[@]}" --work-budget 60 --length-schedule "0.5:10,$L22:25,$final")
-    [ "$arm" = R-AL ] || extra+=(--krylov-max-it 10)
-    run_arm "tiny/L1-$arm" "l1-$arm" --checkpoint "$TINY" "${ARGS[@]}" "${extra[@]}"
-    part "l1-$arm-check" python3 "$JOBS/check_part5.py" length "tiny/L1-$arm/record.json"
+    run_arm "tiny/$arm" "l1-$arm" --checkpoint "$TINY" "${ARGS[@]}" "${TINYOPT[@]}" \
+        --work-budget 60 --length-schedule "0.5:10,$L22:25,$final"
+    part "l1-$arm-check" python3 "$JOBS/check_part5.py" length "tiny/$arm/record.json"
 done
+part l1-records python3 "$JOBS/check_part5.py" records tiny --tiny --arms R-AL N-AL G-AL \
+    --json tiny-checks-length.json
+# Budget 120: six accepted ROL rows in each of two stages need about 30 work units on the
+# tiny state (about 2 per row), so 120 leaves a factor of about 4.
 mapfile -t ARGS < <(part5_args R-AL)
 run_arm tiny/L1-R-AL-stall l1-R-AL-stall --checkpoint "$TINY" "${ARGS[@]}" "${TINYOPT[@]}" \
-    --work-budget 80 --length-schedule "0.5:1000,$L22:2000,0" --stage-stall-ratio 0.0
+    --work-budget 120 --length-schedule "0.5:1000,$L22:2000,0" --stage-stall-ratio 0.0
 part l1-R-AL-stall-check python3 "$JOBS/check_part5.py" length \
     tiny/L1-R-AL-stall/record.json --stall
 
@@ -155,13 +163,15 @@ part v2-moved-control python3 "$JOBS/check_part5.py" v2 "$TINY"
 part d1-deflation python3 "$JOBS/check_part5.py" make-deflation "$TINY" --gamma 0 \
     --out d1-deflate.npz
 mapfile -t ARGS < <(DEFLATE_NPZ=$OUT/d1-deflate.npz part5_args R-D1)
-part d1-R-D1 python3 "$BOX/inverse.py" --checkpoint "$TINY" "${ARGS[@]}" --window 5 \
-    --max-it 10 --gradient-rtol 0 --output d1-R-D1.json
+run_arm tiny/R-D1 d1-R-D1 --checkpoint "$TINY" "${ARGS[@]}" --window 5 --max-it 10 \
+    --gradient-rtol 0
 mapfile -t ARGS < <(path_arm_args R-L2)
 part d1-R-L2 python3 "$BOX/inverse.py" --checkpoint "$TINY" "${ARGS[@]}" --window 5 \
     --max-it 10 --gradient-rtol 0 --output d1-R-L2.json
-part d1-compare python3 "$JOBS/compare_records.py" d1-R-L2.json d1-R-D1.json --rows both \
-    --all-fields
+part d1-compare python3 "$JOBS/compare_records.py" d1-R-L2.json tiny/R-D1/record.json \
+    --rows both --all-fields
+part d1-records python3 "$JOBS/check_part5.py" records tiny --tiny --arms R-D1 \
+    --json tiny-checks-d1.json
 part d2-riesz python3 "$JOBS/check_part5.py" d2 "$TINY"
 
 # ---- P2, P3 ----
@@ -195,6 +205,12 @@ done
 part r0-check-replay python3 "$JOBS/check_replay.py" r0-a.json r0-b.json --job tiny \
     --out r0-merged.json
 part r0-merged test -s r0-merged.json
+
+# ---- PC: the probe at a saved control (R0 saved r0-a.h5) ----
+part pc-probe-control python3 "$BOX/spectrum.py" probe "$TINY" --window 5 \
+    --vectors p3-T/second.npz --count 2 --point control --control-h5 r0-a.h5 \
+    --prior-L 0.1 --allow-other-point --json pc-probe.json
+part pc-check python3 "$JOBS/check_part5.py" probe-control pc-probe.json --record r0-a.json
 
 echo "complete $failed" >> gates.status
 echo "### status of each check"; cat gates.status

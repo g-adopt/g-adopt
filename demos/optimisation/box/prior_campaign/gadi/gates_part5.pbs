@@ -5,7 +5,8 @@
 #   G0e       Q-L22, N-L50 and G-L50, 2 iterations (no --j0-rescale); N-AL and G-AL to
 #             their row 2 against rows 0-2 of N-L50 and G-L50
 #   R1        the five replay flags, 2 iterations, against rows 0-2 of the old records
-#             (compare_records bitwise and check_replay.py --rows 3)
+#             (compare_records bitwise and check_replay.py --rows 3); the flags of P-R-L2
+#             and P-G-L22 are those of g0-R-L2 and g0-G-L22, whose records are used
 #   L2        G-AL (cap 5) and R-AL, budget 80, end works 25 and 50: exit 0, peak memory
 #             below 8 GB, the peak per stage printed
 #   V3        V-RG, V-GG and H-TU, switch at 20, budget 60 (stage-2 cap 5): stage-1 rows
@@ -17,10 +18,13 @@
 # Usage (through submit_part5.sh gates):
 #   qsub -v CODE=<code copy>,OUT=<part5>/gates,ENV_FILE=<file> gates_part5.pbs
 #
-# 12 GB bills 3 cores (6 SU per hour); about 4.5 h expected, 8 h is the limit.
+# Measured times (part-2 and part-4 gate logs; REVIEW-IMPL-5 finding 1): G0 about 157 min,
+# R1 about 112 min, L2 about 135 min, V3 about 160 min, P1 about 10 min: about 9.6 h.
+# 14 h is the limit (1.3 times the sum and more). 12 GB bills 3 cores (6 SU per hour):
+# about 58 SU expected, 84 at the limit.
 #PBS -P au88
 #PBS -q normal
-#PBS -l ncpus=1,mem=12GB,walltime=08:00:00
+#PBS -l ncpus=1,mem=12GB,walltime=14:00:00
 #PBS -l storage=gdata/nm03+scratch/nm03+scratch/q97+gdata/fp50
 #PBS -l wd
 #PBS -j oe
@@ -72,9 +76,16 @@ done
 for replay in "${PART5_REPLAYS[@]}"; do
     arm=${replay#P-}
     case $arm in R-I|G-TU) old=$PART4/$arm/record.json ;; *) old=$PATH_STUDY/$arm/record.json ;; esac
-    mapfile -t ARGS < <(part5_args "$replay")
-    part "r1-$replay" python3 "$BOX/inverse.py" --checkpoint "$GN_REFERENCE" "${ARGS[@]}" \
-        --max-it 2 --output "r1-$replay.json"
+    case $replay in
+    P-R-L2|P-G-L22)
+        # The same command line as g0-<arm> (the replay budget only stops a run), so the
+        # G0 record serves: no second run.
+        cp "g0-$arm.json" "r1-$replay.json" ;;
+    *)
+        mapfile -t ARGS < <(part5_args "$replay")
+        part "r1-$replay" python3 "$BOX/inverse.py" --checkpoint "$GN_REFERENCE" \
+            "${ARGS[@]}" --max-it 2 --output "r1-$replay.json" ;;
+    esac
     part "r1-$replay-compare" compare3 "$old" "r1-$replay.json"
     part "r1-$replay-check-replay" python3 "$JOBS/check_replay.py" "$old" "r1-$replay.json" \
         --rows 3
