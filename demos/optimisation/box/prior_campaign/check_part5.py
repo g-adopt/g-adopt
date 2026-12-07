@@ -47,6 +47,11 @@ RIESZ_TOLERANCE = 1e-10
 V2_TOLERANCE = 1e-10
 E_SWITCH_TOLERANCE = 1e-12
 P1_TOLERANCE = 1e-8
+FB_TOLERANCE = 1e-10
+PROBE_E_TOLERANCE = 1e-10
+# Steps that BNK takes in place of the quasi-Newton step; after them BQNK can reset its
+# LMVM matrix (bnk.c, TaoBNKPerformLineSearch), and the replay of Q1 no longer applies.
+FALLBACK_STEPS = ("BFGS", "Scaled gradient", "Gradient")
 
 
 def load(path):
@@ -97,9 +102,16 @@ def metric_failures(spec, record):
 
 def q_failures(record):
     """Q2: every row increases ``forward`` by as much as ``adjoint`` (no extra objective
-    call), and every row with a new pair has ``j0_scale > 0``."""
+    call), every row with a new pair has ``j0_scale > 0``, and every row has
+    ``fischer_burmeister_rel_diff`` below 1e-10 (the dual gradient that gamma is computed
+    from belongs to the accepted iterate)."""
     out = []
     rows = record["iterations"]
+    diffs = [r.get("fischer_burmeister_rel_diff") for r in rows]
+    bad = [r["iteration"] for r, d in zip(rows, diffs) if d is None or not d < FB_TOLERANCE]
+    if bad:
+        out.append(f"rows with fischer_burmeister_rel_diff not below {FB_TOLERANCE:g}: "
+                   f"{bad[:10]}")
     for a, b in zip(rows, rows[1:]):
         if b["forward"] - a["forward"] != b["adjoint"] - a["adjoint"]:
             out.append(f"row {b['iteration']}: forward +{b['forward'] - a['forward']}, "
@@ -292,6 +304,20 @@ def check_p1(probe, second, first):
     return ok
 
 
+def check_probe_control(probe, record):
+    """The tiny probe at a saved control: E of the loaded control equals the record's
+    final control error (the saved control is the tape value at the end, put on the
+    probe's mesh by its coordinates)."""
+    e, final = probe.get("control_error"), record.get("final_control_error")
+    ok = _say(e is not None and final is not None
+              and pr.relative_difference(e, final) <= PROBE_E_TOLERANCE,
+              "probe --point control: E of the loaded control against final_control_error",
+              (e, final), PROBE_E_TOLERANCE)
+    ok &= _say(str(probe.get("point", "")).startswith("control:"), "probe point is a control",
+               probe.get("point"), "control:<file>")
+    return ok
+
+
 def tiny_spec(spec_path, switch_work, out, stage2_cap=None):
     """A copy of a SPEC with another switch work and, with ``stage2_cap``, another Krylov
     cap of stage 2 (the tiny and 64-cell gate runs; gate V3 keeps the stage-2 iterations
@@ -403,6 +429,9 @@ def q1(state, window=5, iterations=12):
     result = {}
 
     def after(tao, j0_refs, rescale):
+        from recording import tao_view_text
+        steps = cp.parse_tao_view(tao_view_text(tao) or "")["steps"]
+        result["steps"] = steps
         B = tao.getLMVMMat()
         history = rescale.history
         # BQNK adds (x_k, g_k) at the start of iteration k + 1, so after the last monitor
@@ -431,7 +460,17 @@ def q1(state, window=5, iterations=12):
                        extra_options=dict(Q_OPTIONS), j0_rescale=True, after_solve=after)
     print(f"info  scale {result['scale']!r}, negative-control scale "
           f"{result['negative_scale']!r}, {result['updates']} updates, {result['scales']} "
-          "scales set")
+          f"scales set; step counts of the view {result['steps']}")
+    fallback = {k: result["steps"].get(k, 0) for k in FALLBACK_STEPS
+                if result["steps"].get(k, 0)}
+    if fallback:
+        # BNK took a step in place of the quasi-Newton step, after which BQNK can reset
+        # its matrix: the replay into a fresh matrix no longer holds the same pairs, so the
+        # comparison cannot fail correct code only if it is not read.
+        print(f"info  Q1 not evaluable: fallback steps {fallback} (the LMVM matrix can be "
+              f"reset); differences {result['same']!r}, {result['negative']!r}")
+        return _say(result["scales"] >= 2, "Q1 scales set during the run", result["scales"],
+                    ">= 2")
     ok = _say(result["scales"] >= 2, "Q1 scales set during the run", result["scales"], ">= 2")
     ok &= _say(result["same"] < Q1_TOLERANCE, "Q1 B^-1 v against the fresh matrix",
                result["same"], Q1_TOLERANCE)
@@ -584,6 +623,9 @@ def main(argv=None):
     q.add_argument("probe")
     q.add_argument("--second", required=True)
     q.add_argument("--first", required=True)
+    q = sub.add_parser("probe-control")
+    q.add_argument("probe")
+    q.add_argument("--record", required=True)
     q = sub.add_parser("tiny-spec")
     q.add_argument("spec")
     q.add_argument("--switch-work", type=float, required=True)
@@ -624,6 +666,8 @@ def main(argv=None):
         return 0 if check_length(load(args.record), args.stall) else 1
     if args.command == "p1":
         return 0 if check_p1(load(args.probe), load(args.second), load(args.first)) else 1
+    if args.command == "probe-control":
+        return 0 if check_probe_control(load(args.probe), load(args.record)) else 1
     if args.command == "tiny-spec":
         tiny_spec(args.spec, args.switch_work, args.out, args.stage2_cap)
         return 0

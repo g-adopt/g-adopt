@@ -77,6 +77,22 @@ def test_q2_on_the_q_l22_rows():
     negative = copy.deepcopy(record)
     negative["iterations"][5]["j0_scale"] = -1.0
     assert any("not positive" in f for f in c5.q_failures(negative))
+    fb = copy.deepcopy(record)
+    fb["iterations"][7]["fischer_burmeister_rel_diff"] = 1e-6
+    assert any("fischer_burmeister_rel_diff" in f for f in c5.q_failures(fb))
+
+
+def test_fischer_burmeister_diff_holds_on_every_q_l22_row():
+    record = t5.real("Q-L22")
+    assert max(r["fischer_burmeister_rel_diff"] for r in record["iterations"]) < 1e-10
+
+
+def test_probe_control_check():
+    probe = {"point": "control:r0-a.h5", "control_error": 0.31234567}
+    assert c5.check_probe_control(probe, {"final_control_error": 0.31234567})
+    assert not c5.check_probe_control(probe, {"final_control_error": 0.3123457})
+    assert not c5.check_probe_control(dict(probe, point="truth"),
+                                      {"final_control_error": 0.31234567})
 
 
 def test_check_run_q_j_with_the_real_view():
