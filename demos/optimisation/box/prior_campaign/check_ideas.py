@@ -811,6 +811,14 @@ def main(argv=None):
     if args.command is None:
         p.error("a command is needed")
 
+    if args.command == "records" and args.part == 5:
+        # Part 5 has its own arms and checks (check_part5.py, PLAN-5.md section 12).
+        import check_part5
+        arms = args.arms or list(check_part5.rule.ARMS)
+        extra = ["--beta-json", args.beta_json] if args.beta_json else []
+        extra += ["--json", args.json] if args.json else []
+        return check_part5.main(["records", args.base, "--arms", *arms, *extra]
+                                + (["--tiny"] if args.tiny else []))
     if args.command == "records":
         beta_json = load(args.beta_json) if args.beta_json else None
         arms = args.arms or list(ir.PARTS[args.part]["new"])

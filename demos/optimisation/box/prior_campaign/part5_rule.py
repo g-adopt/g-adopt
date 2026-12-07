@@ -523,13 +523,21 @@ def length_messages(name, record, references=None):
     return messages
 
 
-def two_stage_messages(name, record, references=None):
-    """The items of PLAN-5.md 6.4 (and 7.2) on a two-stage record."""
+def two_stage_messages(name, record, references=None, tiny=False):
+    """The items of PLAN-5.md 6.4 (and 7.2) on a two-stage record.
+
+    ``tiny``: a gate run whose SPEC carries a small switch work; the switch work of the
+    record's SPEC is then the one tested.
+    """
     spec = ARMS[name]
     messages = []
     if record.get("optimiser") != "two-stage":
         return [f"optimiser {record.get('optimiser')!r}, not a two-stage record"]
     planned = spec_file(name)
+    w1 = spec["switch_work"]
+    if tiny:
+        w1 = (record.get("two_stage") or {}).get("switch_work", w1)
+        planned["switch_work"] = w1
     if record.get("two_stage") != planned:
         messages.append("the SPEC of the record differs from the arms of the rule")
     settings = record.get("stage_settings") or []
@@ -553,7 +561,6 @@ def two_stage_messages(name, record, references=None):
         messages.append("no stage-2 row")
         return messages
     inner = [r for r in one if (r.get("stage_iteration") or 0) >= 1]
-    w1 = spec["switch_work"]
     if not inner or inner[-1]["work"] < w1 or any(r["work"] >= w1 for r in inner[:-1]):
         messages.append(f"the switch row is not the first stage-1 row at or above {w1:g}")
     last, first = one[-1], two[0]
@@ -674,7 +681,7 @@ def validity(name, record, references=None, beta_json=None, tiny=False):
                 messages.append(f"work_budget_requested {record.get('work_budget_requested')!r}"
                                 f", the arm has {B3_BUDGET!r}")
     elif kind == "two-stage":
-        messages = two_stage_messages(name, record, references)
+        messages = two_stage_messages(name, record, references, tiny)
         messages += [f"recording error: {e}" for e in record.get("recording_errors") or []]
     else:
         raise RuleError(f"unknown kind {kind!r}")
