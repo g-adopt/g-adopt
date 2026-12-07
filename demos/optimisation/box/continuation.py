@@ -8,6 +8,12 @@ L-BFGS memory) that starts from the last accepted control of the stage before. O
 plan is NOTES/team/next-ideas/PLAN.md (revision 2), section 4.3; ``stage_rule.py``
 holds the end tests.
 
+A length schedule (``stage_rule.length_schedule``, part 5: NOTES/team/next-ideas/PLAN-5.md
+section 4) has beta = 0 in every stage and lowers L only. Its stages run as given (no
+stage is appended), each ends at the first iteration whose run work reaches its end
+work (or, for ROL with ``stall_ratio``, at the J-stall test), no stage is skipped, and
+every other stage limit is off.
+
 A restart costs one forward run and one gradient: the control is put on the tape with
 ``Control.update`` (no replay), and the new solver evaluates the functional and its
 gradient at its first point. The trust radius carries over: TAO starts a stage with the
@@ -24,6 +30,7 @@ from pyadjoint import stop_annotating
 import stage_rule
 from optimisers import Recorder, run
 from problem import make_inner_product
+from stage_rule import length_schedule  # noqa: F401 -- the parser of --length-schedule
 
 
 def load_schedule(path, name):
@@ -77,8 +84,10 @@ def tao_radius(rows, arm_radius):
 
 def run_continuation(problem, variant, schedule, output=None, metadata=None,
                      work_budget=0.0, initial_radius=1e-2, max_it=5000, gradient_rtol=0.0,
-                     limits=None, **kwargs):
+                     limits=None, stall_ratio=None, **kwargs):
     """Run the regularised stages of ``schedule`` and then the stage with beta = 0.
+
+    A length schedule (beta = 0 in every stage) runs its stages as given instead.
 
     Args:
         problem: an ``InverseProblem`` with a ``regulariser`` (``build_problem(...,
@@ -91,7 +100,9 @@ def run_continuation(problem, variant, schedule, output=None, metadata=None,
         gradient_rtol: the relative gradient test of the stage with beta = 0.
         limits: the stage limits ``{"w0", "stage_work", "rtol", "iterations"}``; None
             takes ``stage_rule.default_limits``. The gate runs on the tiny state set
-            small limits to make every end of a stage happen.
+            small limits to make every end of a stage happen. A length schedule takes
+            ``stage_rule.LENGTH_LIMITS`` (every limit off).
+        stall_ratio: the J-stall test of the length stages (ROL), or None.
         **kwargs: the other arguments of ``optimisers.run``.
 
     Returns:
@@ -101,12 +112,13 @@ def run_continuation(problem, variant, schedule, output=None, metadata=None,
     if wrapper is None:
         raise ValueError("a continuation needs a problem built with regularised=True")
     kind = stage_rule.kind_of(variant)
-    limits = dict(stage_rule.default_limits(kind), **(limits or {}))
+    lengths_only = stage_rule.is_length_schedule(schedule)
+    base = stage_rule.LENGTH_LIMITS if lengths_only else stage_rule.default_limits(kind)
+    limits = dict(base, **(limits or {}))
     recorder = Recorder(problem, output=output, metadata=metadata or {},
                         work_budget=work_budget)
     recorder.attach()
-    final_length = schedule[-1]["L"] if schedule else problem.weights["prior_L"]
-    stages = [dict(s) for s in schedule] + [{"beta": 0.0, "L": final_length}]
+    stages = stage_rule.stage_list(schedule, problem.weights["prior_L"])
     length = problem.weights["prior_L"]
     radius = initial_radius
     space = problem.Tic.function_space()
@@ -118,7 +130,8 @@ def run_continuation(problem, variant, schedule, output=None, metadata=None,
     recorder.final_diagnostics["stages"] = records
     for index, stage in enumerate(stages):
         final = index == len(stages) - 1
-        if not final and stage_rule.skip_stage(recorder.work(), last_cost, limits["w0"]):
+        if (not final and not lengths_only
+                and stage_rule.skip_stage(recorder.work(), last_cost, limits["w0"])):
             records.append({"stage": index, "beta": stage["beta"], "L": stage["L"],
                             "skipped": True, "start_work": recorder.work(),
                             "reason": stage_rule.skip_reason(recorder.work(), last_cost,
@@ -139,7 +152,8 @@ def run_continuation(problem, variant, schedule, output=None, metadata=None,
         counts = {"forward": recorder.forward, "adjoint": recorder.adjoint}
         monitor = None if final else stage_rule.StageMonitor(
             kind, start_work, w0=limits["w0"], stage_work=limits["stage_work"],
-            rtol=limits["rtol"], iterations=limits["iterations"], last_cost=last_cost)
+            rtol=limits["rtol"], iterations=limits["iterations"], last_cost=last_cost,
+            end_work=stage.get("end_work"), stall_ratio=stall_ratio)
         run(problem, variant, recorder=recorder, stage_monitor=monitor,
             view_suffix=f"stage{index}", output=output, metadata=metadata,
             work_budget=work_budget, initial_radius=radius, max_it=max_it,
@@ -152,6 +166,10 @@ def run_continuation(problem, variant, schedule, output=None, metadata=None,
                         "end_work": recorder.work(), "start_radius": radius,
                         "start_counts": counts, "rows": len(rows),
                         "reason": recorder.stage_reason or recorder.stop_reason})
+        if lengths_only:
+            # The planned end work; ``end_work`` above is the work where the stage
+            # really ended (the first iteration at or above the planned one).
+            records[-1]["end_work_planned"] = stage.get("end_work")
         if monitor is not None:
             last_cost = monitor.last_cost
         recorder.write()
