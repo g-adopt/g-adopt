@@ -1,0 +1,30 @@
+#!/bin/bash
+# One run of part 5 of the box studies on Gadi: inverse.py, serial, with the arguments of
+# <run directory>/args (one per line), which submit_part5.sh writes. The record is
+# <run directory>/record.json, rewritten after every iteration. The node guard and the
+# import check run first (part5_env.sh). The replays of item P use this script too.
+#
+# Usage (through submit_part5.sh):
+#   qsub -v CODE=<code copy>,OUT=<run directory>,ENV_FILE=<file> -N <name> \
+#        -o <run directory>/pbs.log inverse_part5.pbs
+#
+# 12 GB bills 3 cores, 6 SU per hour; the longest run of the path study took 14.7 h.
+#PBS -P au88
+#PBS -q normal
+#PBS -l ncpus=1,mem=12GB,walltime=24:00:00
+#PBS -l storage=gdata/nm03+scratch/nm03+scratch/q97+gdata/fp50
+#PBS -l wd
+#PBS -j oe
+#PBS -N p5-run
+set -uo pipefail
+source "$CODE/demos/optimisation/box/prior_campaign/gadi/part5_env.sh"
+export PETSC_OPTIONS="-options_left"
+record_provenance "$OUT"
+cd "$OUT"
+mapfile -t ARGS < args
+echo "### inverse.py ${ARGS[*]}"
+python3 "$BOX/inverse.py" --checkpoint "$GN_REFERENCE" "${ARGS[@]}" --output record.json
+status=$?
+echo "### done $(date -u +%Y-%m-%dT%H:%M:%SZ), exit status $status"
+qstat -f "$PBS_JOBID" 2>/dev/null | grep -E "resources_used|exec_host" || true
+exit $status

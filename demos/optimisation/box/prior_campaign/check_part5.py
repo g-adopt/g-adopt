@@ -284,10 +284,14 @@ def check_p1(probe, second, first):
     return ok
 
 
-def tiny_spec(spec_path, switch_work, out):
-    """A copy of a SPEC with another switch work (the tiny and 64-cell gate runs)."""
+def tiny_spec(spec_path, switch_work, out, stage2_cap=None):
+    """A copy of a SPEC with another switch work and, with ``stage2_cap``, another Krylov
+    cap of stage 2 (the tiny and 64-cell gate runs; gate V3 keeps the stage-2 iterations
+    short this way and compares only stage-1 rows)."""
     data = load(spec_path)
     data["switch_work"] = float(switch_work)
+    if stage2_cap is not None:
+        data["stages"][1]["krylov_max_it"] = int(stage2_cap)
     Path(out).write_text(json.dumps(data, indent=1))
     return data
 
@@ -312,6 +316,10 @@ def check_memory(record, limit_gb=MEMORY_LIMIT_GB):
     for stage, kb in peaks.items():
         print(f"info  stage {stage}: peak {kb / 1e6:.3f} GB, over stage 0 "
               f"{kb / first:.4f}" if first else f"info  stage {stage}: {kb}")
+    switch = record.get("switch") or {}
+    if switch:
+        print(f"info  resident memory before the switch {switch.get('memory_before')}, after "
+              f"{switch.get('memory_after')}")
     peak = record.get("peak_rss_kb")
     return _say(peak is not None and peak / 1e6 < limit_gb, "peak memory (GB)",
                 None if peak is None else peak / 1e6, limit_gb)
@@ -571,6 +579,7 @@ def main(argv=None):
     q = sub.add_parser("tiny-spec")
     q.add_argument("spec")
     q.add_argument("--switch-work", type=float, required=True)
+    q.add_argument("--stage2-cap", type=int, default=None)
     q.add_argument("--out", required=True)
     q = sub.add_parser("strip-model")
     q.add_argument("npz")
@@ -608,7 +617,7 @@ def main(argv=None):
     if args.command == "p1":
         return 0 if check_p1(load(args.probe), load(args.second), load(args.first)) else 1
     if args.command == "tiny-spec":
-        tiny_spec(args.spec, args.switch_work, args.out)
+        tiny_spec(args.spec, args.switch_work, args.out, args.stage2_cap)
         return 0
     if args.command == "strip-model":
         strip_model(args.npz, args.out)

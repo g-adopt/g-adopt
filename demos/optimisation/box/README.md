@@ -22,8 +22,12 @@ the true initial temperature against the number of tape sweeps.
 | `spectrum.py` | The spectrum of the Gauss-Newton Hessian relative to the metric at the first guess or the truth (part 1 of the second box study), by `randomised_eig.py`. |
 | `randomised_eig.py` | The randomised double pass for `H v = lambda B v`, with Cholesky QR and residuals. numpy only; tests in `test_randomised_eig.py`. |
 | `regularised.py` | `RegularisedFunctional`: the term `beta/2 a(m - m0, m - m0)` added to the taped misfit off the tape (part 2). |
-| `continuation.py` | A run in stages of decreasing beta (and L), ending at beta = 0 (part 2). |
-| `stage_rule.py` | When a stage of a continuation ends. Standard library; tests on real records in `test_stage_rule.py`. |
+| `continuation.py` | A run in stages of decreasing beta (and L), ending at beta = 0 (part 2), or of decreasing L at beta = 0 (`--length-schedule`, part 5). |
+| `stage_rule.py` | When a stage of a continuation ends, including the length stages of part 5 (end works, the J-stall test). Standard library; tests on real records in `test_stage_rule.py`. |
+| `two_stage.py` | Part 5: a run in two stages with a model switch (`inverse.py --two-stage SPEC`). |
+| `deflated.py` | Part 5: the deflated metric of R-D1 (`inverse.py --deflate`) and `make`, which writes its file from a second pass at L 0. |
+| `bfgs.py` | Part 5: the ROL scale of the BQNK initial matrix (`--j0-rescale`) and two forms of the BFGS inverse for the tests. Numpy only. |
+| `test_part5_drivers.py` | Tests of the numpy parts of `bfgs.py`, `deflated.py`, `two_stage.py` and `spectrum.py probe`. |
 | `meta.py` | Demo runner metadata. |
 
 ## Run

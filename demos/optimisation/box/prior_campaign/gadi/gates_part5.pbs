@@ -1,0 +1,117 @@
+#!/bin/bash
+# Gate job 2 of part 5 (PLAN-5.md section 12.2): the 64-cell checks, after gate job 1.
+#
+#   G0b, G0c  R-L2 and G-L22, 2 iterations, against rows 0-2 of the path study; fp50 link
+#   G0e       Q-L22, N-L50 and G-L50, 2 iterations (no --j0-rescale); N-AL and G-AL to
+#             their row 2 against rows 0-2 of N-L50 and G-L50
+#   R1        the five replay flags, 2 iterations, against rows 0-2 of the old records
+#             (compare_records bitwise and check_replay.py --rows 3)
+#   L2        G-AL (cap 5) and R-AL, budget 80, end works 25 and 50: exit 0, peak memory
+#             below 8 GB, the peak per stage printed
+#   V3        V-RG, V-GG and H-TU, switch at 20, budget 60 (stage-2 cap 5): stage-1 rows
+#             against rows 0-2 of R-I, G-I and R-TU, bitwise; peak memory below 8 GB;
+#             resident memory before and after the switch printed
+#   P1        probe of model T at the pinned truth with S-T V1-3: J bitwise, Rayleigh
+#             quotients equal to the Ritz values (relative to lambda_1)
+#
+# Usage (through submit_part5.sh gates):
+#   qsub -v CODE=<code copy>,OUT=<part5>/gates,ENV_FILE=<file> gates_part5.pbs
+#
+# 12 GB bills 3 cores (6 SU per hour); about 4.5 h expected, 8 h is the limit.
+#PBS -P au88
+#PBS -q normal
+#PBS -l ncpus=1,mem=12GB,walltime=08:00:00
+#PBS -l storage=gdata/nm03+scratch/nm03+scratch/q97+gdata/fp50
+#PBS -l wd
+#PBS -j oe
+#PBS -N p5-gates
+set -uo pipefail
+source "$CODE/demos/optimisation/box/prior_campaign/gadi/part5_env.sh"
+export PETSC_OPTIONS="-options_left"
+record_provenance "$OUT"
+cd "$OUT"
+: > gates.status
+failed=0
+part() {
+    local name=$1; shift
+    echo "### part $name: $* ($(date -u +%H:%M:%SZ))"
+    "$@" > "$name.log" 2>&1
+    local status=$?
+    echo "$name $status" >> "$OUT/gates.status"
+    echo "### part $name: exit status $status ($(date -u +%H:%M:%SZ))"
+    [ $status -eq 0 ] || failed=1
+}
+path_arm_args() {
+    ( source "$JOBS/gadi/path_flags.sh" && arm_args "$1" )
+}
+compare3() {
+    # $1: the old record, $2: the new one: rows 0 to 2, every field both hold, solves.
+    python3 "$JOBS/compare_records.py" "$1" "$2" --rows both --all-fields --solves --max-rows 3
+}
+PART4=$IDEAS_BASE/part4
+
+# ---- G0b, G0c, G0e: path-study arms ----
+for arm in R-L2 G-L22 Q-L22 N-L50 G-L50; do
+    mapfile -t ARGS < <(path_arm_args "$arm")
+    part "g0-$arm" python3 "$BOX/inverse.py" --checkpoint "$GN_REFERENCE" "${ARGS[@]}" \
+        --max-it 2 --output "g0-$arm.json"
+    part "g0-$arm-compare" compare3 "$PATH_STUDY/$arm/record.json" "g0-$arm.json"
+done
+part g0c-fp50 test "$(readlink /g/data/fp50/apps/petsc/3.26.0)" = /opt/petsc-3.26.0
+# N-AL and G-AL: stage 0 is N-L50 and G-L50. A budget of 20 lies between rows 1 and 2 of
+# both (17.6 and 23.7; 7.6 and 40.1), so the run stops at its row 2 inside stage 0.
+for pair_ in "N-AL N-L50" "G-AL G-L50"; do
+    read -r arm old <<< "$pair_"
+    mapfile -t ARGS < <(part5_args "$arm")
+    part "g0e-$arm" python3 "$BOX/inverse.py" --checkpoint "$GN_REFERENCE" "${ARGS[@]}" \
+        --max-it 2 --work-budget 20 --output "g0e-$arm.json"
+    part "g0e-$arm-compare" compare3 "$PATH_STUDY/$old/record.json" "g0e-$arm.json"
+done
+
+# ---- R1: the replay flags ----
+for replay in "${PART5_REPLAYS[@]}"; do
+    arm=${replay#P-}
+    case $arm in R-I|G-TU) old=$PART4/$arm/record.json ;; *) old=$PATH_STUDY/$arm/record.json ;; esac
+    mapfile -t ARGS < <(part5_args "$replay")
+    part "r1-$replay" python3 "$BOX/inverse.py" --checkpoint "$GN_REFERENCE" "${ARGS[@]}" \
+        --max-it 2 --output "r1-$replay.json"
+    part "r1-$replay-compare" compare3 "$old" "r1-$replay.json"
+    part "r1-$replay-check-replay" python3 "$JOBS/check_replay.py" "$old" "r1-$replay.json" \
+        --rows 3
+done
+
+# ---- L2: length runs at 64 cells ----
+for arm in G-AL R-AL; do
+    mapfile -t ARGS < <(part5_args "$arm")
+    final=0.1
+    [ "$arm" = R-AL ] && final=0
+    extra=(--work-budget 80 --length-schedule "0.5:25,$L22:50,$final")
+    [ "$arm" = G-AL ] && extra+=(--krylov-max-it 5)
+    part "l2-$arm" python3 "$BOX/inverse.py" --checkpoint "$GN_REFERENCE" "${ARGS[@]}" \
+        "${extra[@]}" --output "l2-$arm.json"
+    part "l2-$arm-memory" python3 "$JOBS/check_part5.py" memory "l2-$arm.json"
+    part "l2-$arm-length" python3 "$JOBS/check_part5.py" length "l2-$arm.json"
+done
+
+# ---- V3: the model switch at 64 cells ----
+for pair_ in "V-RG R-I" "V-GG G-I" "H-TU R-TU"; do
+    read -r arm old <<< "$pair_"
+    part "v3-spec-$arm" python3 "$JOBS/check_part5.py" tiny-spec \
+        "$JOBS/gadi/two_stage_$arm.json" --switch-work 20 --stage2-cap 5 --out "spec-$arm.json"
+    part "v3-$arm" python3 "$BOX/inverse.py" --checkpoint "$GN_REFERENCE" "${COMMON[@]}" \
+        "${PINNED[@]}" --two-stage "$OUT/spec-$arm.json" --work-budget 60 --output "v3-$arm.json"
+    part "v3-$arm-stage1" python3 "$JOBS/check_replay.py" "$PART4/$old/record.json" \
+        "v3-$arm.json" --rows 3
+    part "v3-$arm-memory" python3 "$JOBS/check_part5.py" memory "v3-$arm.json"
+done
+
+# ---- P1: the probe against the spectrum S-T ----
+part p1-probe python3 "$BOX/spectrum.py" probe "$GN_REFERENCE" \
+    --vectors "$IDEAS_BASE/part1/S-T/second.npz" --count 3 --point truth --prior-L "$L22" \
+    --json p1-probe.json
+part p1-check python3 "$JOBS/check_part5.py" p1 p1-probe.json \
+    --second "$IDEAS_BASE/part1/S-T/second.json" --first "$IDEAS_BASE/part1/S-T-first/first.json"
+
+echo "complete $failed" >> gates.status
+echo "### status of each check"; cat gates.status
+exit $failed

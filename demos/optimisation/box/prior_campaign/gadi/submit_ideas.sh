@@ -8,6 +8,7 @@
 #     submit_ideas.sh <code dir> gates <part>
 #     submit_ideas.sh <code dir> spectrum
 #     submit_ideas.sh <code dir> runs <part> [<arm> ...]
+#     submit_ideas.sh <code dir> part5 <phase> [...]      (submit_part5.sh, part 5)
 #
 # Phase "gates <part>": gates_ideas.pbs with PART=<part> into part<part>/gates. Refuses
 #   while that directory holds a gate job. Part 2 needs BETA_JSON (default
@@ -90,6 +91,10 @@ submit_arm() {
 }
 
 case $PHASE in
+part5)
+    # Part 5 of the box studies has its own submit script (PLAN-5.md section 12).
+    exec bash "$GADI_DIR/submit_part5.sh" "$CODE" "$@"
+    ;;
 gates)
     PART=${1:?the part (1 to 4)}
     GATES=$IDEAS_BASE/part$PART/gates

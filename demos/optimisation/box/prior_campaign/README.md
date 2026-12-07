@@ -47,6 +47,11 @@ The run outputs are not in git.
 | `test_check_ideas.py` | Tests of the pure-Python parts of `check_ideas.py`. Not part of CI. |
 | `lateral_error.py` | The lateral error of the saved final control of finished runs (DECISIONS item 34), for `ideas_rule.py --lateral-json`. Firedrake; `gadi/lateral.pbs`. |
 | `test_lateral_error.py` | Tests of the node matching of `lateral_error.py`. Not part of CI. |
+| `part5_rule.py` | Part 5 of the box studies (PLAN-5.md): lateral verdicts with their own floor guard, the rules of items A, T, B2, B3, B5, V and H-TU. Pure Python. |
+| `cause_analysis.py` | Part 5, items B1, B2 and the record parts of B5 on finished records. Pure Python. |
+| `check_replay.py` | Part 5, item P: a replay against its old record, bitwise; the merged record with the lateral column. Pure Python. |
+| `check_part5.py` | The checks of part 5: record checks of its arms; with Firedrake, the gate checks Q1, V2, D2, P2. |
+| `test_part5_rule.py`, `test_cause_analysis.py`, `test_check_replay.py`, `test_check_part5.py` | Tests of the four files above on real records. Not part of CI. |
 | `gadi/` | The job scripts of the Gauss-Newton box runs, the path study and the second box study on Gadi; see `gadi/README.md`. |
 
 ## Locations

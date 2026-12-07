@@ -1,0 +1,38 @@
+#!/bin/bash
+# One spectrum job of part 5, item B4b (spectrum.py; PLAN-5.md section 10.3): a first pass
+# or a second pass of one forward model. The node guard and the import check run first.
+#
+# Variables (qsub -v): CODE, OUT (the job directory), ENV_FILE, STEP (first or second),
+# SURFACE (free or imposed), ALPHA_U (default 0); for STEP=first POINT (first-guess or
+# truth); for STEP=second FIRST (the npz of the first pass), L and HESSIAN (gn or full).
+# A first pass without a model field (every part-1 file) counts as model T.
+#
+# One Gauss-Newton product at 64 cells is about 97 s; 80 products are about 2.2 h, so
+# 5 h is the limit.
+#PBS -P au88
+#PBS -q normal
+#PBS -l ncpus=1,mem=12GB,walltime=05:00:00
+#PBS -l storage=gdata/nm03+scratch/nm03+scratch/q97+gdata/fp50
+#PBS -l wd
+#PBS -j oe
+#PBS -N p5-spectrum
+set -uo pipefail
+source "$CODE/demos/optimisation/box/prior_campaign/gadi/part5_env.sh"
+record_provenance "$OUT"
+cd "$OUT"
+MODEL=(--surface "${SURFACE:-free}" --alpha-u "${ALPHA_U:-0}")
+case $STEP in
+first)
+    python3 "$BOX/spectrum.py" first "$GN_REFERENCE" --point "$POINT" "${MODEL[@]}" \
+        --out first.npz --json first.json ;;
+second)
+    python3 "$BOX/spectrum.py" second "$GN_REFERENCE" --first "$FIRST" --prior-L "$L" \
+        --hessian "${HESSIAN:-gn}" "${MODEL[@]}" --out second.npz --json second.json ;;
+*)
+    echo "unknown STEP $STEP" >&2
+    exit 2 ;;
+esac
+status=$?
+echo "### done $(date -u +%Y-%m-%dT%H:%M:%SZ), exit status $status"
+qstat -f "$PBS_JOBID" 2>/dev/null | grep -E "resources_used|exec_host" || true
+exit $status

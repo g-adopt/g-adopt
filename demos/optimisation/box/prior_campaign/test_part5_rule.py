@@ -803,3 +803,21 @@ def test_main_runs_item_b3(tmp_path, capsys):
     args = ["b3"] + [x for p in paths for x in ("--run", p)] + ["--json", str(tmp_path / "o.json")]
     assert rule.main(args) == 0
     assert json.loads((tmp_path / "o.json").read_text())["item"] == "b3"
+
+
+@pytest.mark.parametrize("script", ["part5_env.sh", "part5_flags.sh", "gates_part5_tiny.pbs",
+                                    "gates_part5.pbs", "inverse_part5.pbs", "probe.pbs",
+                                    "spectrum_part5.pbs", "submit_part5.sh", "submit_ideas.sh"])
+def test_gadi_scripts_parse(script):
+    subprocess.run(["bash", "-n", str(HERE / "gadi" / script)], check=True)
+
+
+@pytest.mark.parametrize("script", ["gates_part5_tiny.pbs", "gates_part5.pbs",
+                                    "inverse_part5.pbs", "probe.pbs", "spectrum_part5.pbs"])
+def test_part5_jobs_use_au88_12gb_and_the_guards(script):
+    text = (HERE / "gadi" / script).read_text()
+    assert "#PBS -P au88" in text and "mem=12GB" in text
+    assert "part5_env.sh" in text and "jobfs" not in text
+    env = (HERE / "gadi" / "part5_env.sh").read_text()
+    assert 'gadi-cpu-clx-1114' in env and "exit 3" in env and "exit 4" in env
+    assert env.index("NODE_GUARD") < env.index("ideas_env.sh")

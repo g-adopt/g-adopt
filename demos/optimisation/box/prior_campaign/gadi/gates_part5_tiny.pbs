@@ -1,0 +1,201 @@
+#!/bin/bash
+# Gate job 1 of part 5 (PLAN-5.md section 12.2): every new code path on the tiny state.
+#
+#   G0a  tiny TAO and ROL against the path-study code (PARENT_CODE), bitwise
+#   G0d  R-C and G-C tiny continuation runs against the part-2 code (PART2_CODE), bitwise
+#   L1   tiny R-AL, N-AL, G-AL with small end works; a tiny R-AL with the stall test 0.0
+#   T1   tiny G-B-T and G-CL-T (40 iterations, the fallback schedule); record checks
+#   Q1   BQNKLS with --j0-rescale: B^-1 v against a fresh LMVM matrix, negative control
+#   Q2   tiny Q-J (40 iterations): j0_scale, no unused TAO option, forward = adjoint steps
+#   A3   tiny A-20-1 and A-025-025: coefficients and record checks
+#   V1   tiny V-RG, V-GG and H-TU with a switch at work 6: record checks of the switch
+#   V2   J of the stage-2 tape at a moved control against an off-tape TU run
+#   D1   tiny R-D1 with gamma 0 against the R-L2 flags, 10 iterations, bitwise
+#   D2   the deflated Riesz map
+#   P2   the first pass of model I does not depend on L
+#   P3   the refusals of spectrum.py second and probe
+#   R0   check_replay.py on two tiny runs of the same flags
+#
+# Every check runs even when an earlier one fails; gates.status lists the exit status of
+# each check and ends with "complete <0 or 1>".
+#
+# Usage (through submit_part5.sh gates-tiny):
+#   qsub -v CODE=<code copy>,OUT=<part5>/gates-tiny,ENV_FILE=<file> gates_part5_tiny.pbs
+#
+# 12 GB bills 3 cores (6 SU per hour); about 1.5 h expected, 3 h is the limit.
+#PBS -P au88
+#PBS -q normal
+#PBS -l ncpus=1,mem=12GB,walltime=03:00:00
+#PBS -l storage=gdata/nm03+scratch/nm03+scratch/q97+gdata/fp50
+#PBS -l wd
+#PBS -j oe
+#PBS -N p5-gates-tiny
+set -uo pipefail
+source "$CODE/demos/optimisation/box/prior_campaign/gadi/part5_env.sh"
+export PETSC_OPTIONS="-options_left"
+record_provenance "$OUT"
+cd "$OUT"
+: > gates.status
+failed=0
+PART2_CODE=${PART2_CODE:-$IDEAS_BASE/code-ea7f4818}
+part() {
+    local name=$1; shift
+    echo "### part $name: $* ($(date -u +%H:%M:%SZ))"
+    "$@" > "$name.log" 2>&1
+    local status=$?
+    echo "$name $status" >> "$OUT/gates.status"
+    echo "### part $name: exit status $status ($(date -u +%H:%M:%SZ))"
+    [ $status -eq 0 ] || failed=1
+}
+run_arm() {
+    # $1: run directory, $2: part name, then the arguments of inverse.py.
+    local dir=$1 name=$2; shift 2
+    mkdir -p "$dir"
+    echo "### part $name in $dir ($(date -u +%H:%M:%SZ))"
+    (cd "$dir" && python3 "$BOX/inverse.py" "$@" --output record.json > run.log 2>&1)
+    local status=$?
+    echo "$name $status" >> "$OUT/gates.status"
+    echo "### part $name: exit status $status ($(date -u +%H:%M:%SZ))"
+    [ $status -eq 0 ] || failed=1
+}
+expect_status() {
+    local want=$1; shift
+    "$@"
+    [ $? -eq "$want" ]
+}
+path_arm_args() {
+    ( source "$JOBS/gadi/path_flags.sh" && arm_args "$1" )
+}
+TINYOPT=(--window 5 --max-it 40 --gradient-rtol 0)
+
+# ---- G0a ----
+part forward python3 "$BOX/forward.py" --steps 10 --resolution 16 --output tiny-state.h5
+md5sum tiny-state.h5
+TINY=$OUT/tiny-state.h5
+GATE1=(--checkpoint "$TINY" --optimiser tao-bnls-riesz --riesz regularisation
+       --window 5 --max-it 4 --alpha-d 0 --alpha-s 0 --metric-alpha-d 1e-3
+       --metric-alpha-s 1e-3 --initial-guess observed --initial-radius 1.0)
+ROLL2=(--checkpoint "$TINY" --optimiser rol-lbfgs --riesz L2 --window 5 --max-it 3
+       --alpha-d 0 --alpha-s 0 --initial-guess observed --initial-radius 1.0)
+part g0a-tao-parent env PYTHONPATH="$PARENT_CODE" python3 \
+    "$PARENT_CODE/demos/optimisation/box/inverse.py" "${GATE1[@]}" --output g0a-tao-parent.json
+part g0a-tao-new python3 "$BOX/inverse.py" "${GATE1[@]}" --output g0a-tao-new.json
+part g0a-tao-compare python3 "$JOBS/compare_records.py" g0a-tao-parent.json \
+    g0a-tao-new.json --rows both --solves
+part g0a-rol-parent env PYTHONPATH="$PARENT_CODE" python3 \
+    "$PARENT_CODE/demos/optimisation/box/inverse.py" "${ROLL2[@]}" --output g0a-rol-parent.json
+part g0a-rol-new python3 "$BOX/inverse.py" "${ROLL2[@]}" --output g0a-rol-new.json
+part g0a-rol-compare python3 "$JOBS/compare_records.py" g0a-rol-parent.json \
+    g0a-rol-new.json --rows both
+
+# ---- G0d: the beta continuation of part 2, new code against code-ea7f4818 ----
+part tiny-beta python3 "$JOBS/spectrum_rule.py" --json tiny-beta.json
+for arm in R-C G-C; do
+    mapfile -t ARGS < <(BETA_JSON=$OUT/tiny-beta.json ideas_args "$arm")
+    extra=(--checkpoint "$TINY" "${TINYOPT[@]}" --work-budget 60)
+    [ "$arm" = G-C ] && extra+=(--krylov-max-it 10)
+    part "g0d-$arm-parent" env PYTHONPATH="$PART2_CODE" python3 \
+        "$PART2_CODE/demos/optimisation/box/inverse.py" "${ARGS[@]}" "${extra[@]}" \
+        --output "g0d-$arm-parent.json"
+    part "g0d-$arm-new" python3 "$BOX/inverse.py" "${ARGS[@]}" "${extra[@]}" \
+        --output "g0d-$arm-new.json"
+    part "g0d-$arm-compare" python3 "$JOBS/compare_records.py" "g0d-$arm-parent.json" \
+        "g0d-$arm-new.json" --rows both --all-fields --solves
+done
+
+# ---- L1: length stages ----
+for arm in R-AL N-AL G-AL; do
+    mapfile -t ARGS < <(part5_args "$arm")
+    final=0.1
+    [ "$arm" = R-AL ] && final=0
+    extra=("${TINYOPT[@]}" --work-budget 60 --length-schedule "0.5:10,$L22:25,$final")
+    [ "$arm" = R-AL ] || extra+=(--krylov-max-it 10)
+    run_arm "tiny/L1-$arm" "l1-$arm" --checkpoint "$TINY" "${ARGS[@]}" "${extra[@]}"
+    part "l1-$arm-check" python3 "$JOBS/check_part5.py" length "tiny/L1-$arm/record.json"
+done
+mapfile -t ARGS < <(part5_args R-AL)
+run_arm tiny/L1-R-AL-stall l1-R-AL-stall --checkpoint "$TINY" "${ARGS[@]}" "${TINYOPT[@]}" \
+    --work-budget 80 --length-schedule "0.5:1000,$L22:2000,0" --stage-stall-ratio 0.0
+part l1-R-AL-stall-check python3 "$JOBS/check_part5.py" length \
+    tiny/L1-R-AL-stall/record.json --stall
+
+tiny_arms() {
+    # The part-5 arms on the tiny state into tiny/<arm>.
+    local arm
+    for arm in "$@"; do
+        if ! mapfile -t ARGS < <(BETA_JSON=$OUT/tiny-beta.json part5_args "$arm") \
+                || [ ${#ARGS[@]} -eq 0 ]; then
+            echo "tiny-$arm 2" >> gates.status; failed=1
+            continue
+        fi
+        run_arm "tiny/$arm" "tiny-$arm" --checkpoint "$TINY" "${ARGS[@]}" "${TINYOPT[@]}"
+    done
+}
+
+# ---- T1, Q2, A3 ----
+tiny_arms G-B-T G-CL-T Q-J A-20-1 A-025-025
+part t1-q2-a3-records python3 "$JOBS/check_part5.py" records tiny --tiny \
+    --arms G-B-T G-CL-T Q-J A-20-1 A-025-025 --beta-json tiny-beta.json --json tiny-checks.json
+
+# ---- Q1 ----
+part q1-j0-rescale python3 "$JOBS/check_part5.py" q1 "$TINY"
+
+# ---- V1, V2 ----
+for arm in V-RG V-GG H-TU; do
+    part "v1-spec-$arm" python3 "$JOBS/check_part5.py" tiny-spec \
+        "$JOBS/gadi/two_stage_$arm.json" --switch-work 6 --out "tiny-spec-$arm.json"
+    run_arm "tiny/$arm" "tiny-$arm" --checkpoint "$TINY" "${COMMON[@]}" "${PINNED[@]}" \
+        --two-stage "$OUT/tiny-spec-$arm.json" "${TINYOPT[@]}" --work-budget 30
+done
+part v1-records python3 "$JOBS/check_part5.py" records tiny --tiny --arms V-RG V-GG H-TU \
+    --json tiny-checks-v.json
+part v2-moved-control python3 "$JOBS/check_part5.py" v2 "$TINY"
+
+# ---- D1, D2 ----
+part d1-deflation python3 "$JOBS/check_part5.py" make-deflation "$TINY" --gamma 0 \
+    --out d1-deflate.npz
+mapfile -t ARGS < <(DEFLATE_NPZ=$OUT/d1-deflate.npz part5_args R-D1)
+part d1-R-D1 python3 "$BOX/inverse.py" --checkpoint "$TINY" "${ARGS[@]}" --window 5 \
+    --max-it 10 --gradient-rtol 0 --output d1-R-D1.json
+mapfile -t ARGS < <(path_arm_args R-L2)
+part d1-R-L2 python3 "$BOX/inverse.py" --checkpoint "$TINY" "${ARGS[@]}" --window 5 \
+    --max-it 10 --gradient-rtol 0 --output d1-R-L2.json
+part d1-compare python3 "$JOBS/compare_records.py" d1-R-L2.json d1-R-D1.json --rows both \
+    --all-fields
+part d2-riesz python3 "$JOBS/check_part5.py" d2 "$TINY"
+
+# ---- P2, P3 ----
+part p2-first-pass-L python3 "$JOBS/check_part5.py" p2 "$TINY"
+SP=(--window 5 --directions 4)
+part p3-first-I python3 "$BOX/spectrum.py" first "$TINY" "${SP[@]}" --surface imposed \
+    --out p3-first-I.npz --json p3-first-I.json
+part p3-second-other-model expect_status 2 python3 "$BOX/spectrum.py" second "$TINY" \
+    --first p3-first-I.npz --prior-L 0.1 --out p3-refused.npz
+mkdir -p p3-I p3-T
+part p3-second-I python3 "$BOX/spectrum.py" second "$TINY" --first p3-first-I.npz \
+    --prior-L 0.1 --surface imposed --out p3-I/second.npz --json p3-I/second.json
+part p3-probe-other-L expect_status 2 python3 "$BOX/spectrum.py" probe "$TINY" --window 5 \
+    --vectors p3-I/second.npz --count 2 --point first-guess --prior-L 0.5 \
+    --surface imposed --json p3-refused.json
+part p3-first-T python3 "$BOX/spectrum.py" first "$TINY" "${SP[@]}" --out p3-first-T.npz \
+    --json p3-first-T.json
+part p3-strip python3 "$JOBS/check_part5.py" strip-model p3-first-T.npz --out p3-first-old.npz
+part p3-second-old python3 "$BOX/spectrum.py" second "$TINY" --first p3-first-old.npz \
+    --prior-L 0.1 --surface free --out p3-T/second.npz --json p3-T/second.json
+part p3-probe-other-model python3 "$BOX/spectrum.py" probe "$TINY" --window 5 \
+    --vectors p3-T/second.npz --count 2 --point first-guess --prior-L 0.1 \
+    --surface imposed --json p3-probe.json
+
+# ---- R0 ----
+mapfile -t ARGS < <(path_arm_args R-L2)
+for copy in a b; do
+    part "r0-run-$copy" python3 "$BOX/inverse.py" --checkpoint "$TINY" "${ARGS[@]}" \
+        --window 5 --max-it 5 --gradient-rtol 0 --output "r0-$copy.json"
+done
+part r0-check-replay python3 "$JOBS/check_replay.py" r0-a.json r0-b.json --job tiny \
+    --out r0-merged.json
+part r0-merged test -s r0-merged.json
+
+echo "complete $failed" >> gates.status
+echo "### status of each check"; cat gates.status
+exit $failed

@@ -1,0 +1,40 @@
+#!/bin/bash
+# One probe job of part 5 (spectrum.py probe; PLAN-5.md sections 10.2 and 11.3): the
+# Gauss-Newton Rayleigh quotients of a model at a point along saved Ritz vectors.
+#
+# Variables (qsub -v): CODE, OUT, ENV_FILE, VECTORS (a second.npz with second.json beside
+# it), COUNT, POINT (first-guess, truth or control), L, SURFACE (free or imposed), ALPHA_U,
+# and optionally CONTROL_H5 (with POINT=control), ALLOW_OTHER_POINT=1 (the R-D1
+# pre-check), DEFLATE_FROM (a second pass at L 0: deflated.py make writes deflate.npz into
+# OUT first, the file of R-D1).
+#
+# One Gauss-Newton product at 64 cells is about 97 s; 10 products and the taping are
+# well below 1 h; 3 h is the limit.
+#PBS -P au88
+#PBS -q normal
+#PBS -l ncpus=1,mem=12GB,walltime=03:00:00
+#PBS -l storage=gdata/nm03+scratch/nm03+scratch/q97+gdata/fp50
+#PBS -l wd
+#PBS -j oe
+#PBS -N p5-probe
+set -uo pipefail
+source "$CODE/demos/optimisation/box/prior_campaign/gadi/part5_env.sh"
+record_provenance "$OUT"
+cd "$OUT"
+status=0
+if [ -n "${DEFLATE_FROM:-}" ]; then
+    python3 "$BOX/deflated.py" make --second "$DEFLATE_FROM/second.npz" \
+        --second-json "$DEFLATE_FROM/second.json" --out deflate.npz || status=$?
+fi
+EXTRA=()
+[ -n "${CONTROL_H5:-}" ] && EXTRA+=(--control-h5 "$CONTROL_H5")
+[ "${ALLOW_OTHER_POINT:-0}" = 1 ] && EXTRA+=(--allow-other-point)
+if [ $status -eq 0 ]; then
+    python3 "$BOX/spectrum.py" probe "$GN_REFERENCE" --vectors "$VECTORS" --count "$COUNT" \
+        --point "$POINT" --prior-L "$L" --surface "${SURFACE:-free}" \
+        --alpha-u "${ALPHA_U:-0}" "${EXTRA[@]}" --json probe.json
+    status=$?
+fi
+echo "### done $(date -u +%Y-%m-%dT%H:%M:%SZ), exit status $status"
+qstat -f "$PBS_JOBID" 2>/dev/null | grep -E "resources_used|exec_host" || true
+exit $status
