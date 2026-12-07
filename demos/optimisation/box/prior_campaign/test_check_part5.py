@@ -90,6 +90,7 @@ def test_length_check_on_a_built_record():
     record["stages"][-1]["final"] = True
     for stage in record["stages"]:
         stage.setdefault("start_work", 0.0)
+        stage["reason"] = "work 1.0 reached the end work 1"
     assert c5.check_length(record)
     bad = copy.deepcopy(record)
     bad["iterations"][-1]["prior_L"] = 0.5
@@ -100,6 +101,14 @@ def test_length_check_on_a_built_record():
     bad = copy.deepcopy(record)
     bad["stages"][1]["start_counts"]["adjoint"] -= 1
     assert not c5.check_length(bad)
+    early = copy.deepcopy(record)
+    for row in early["iterations"]:
+        if row["stage"] == 0 and row["stage_iteration"] > 0:
+            row["work"] *= 0.5
+    assert not c5.check_length(early)
+    # the same early end by the optimiser's own test is printed, not tested
+    early["stages"][0]["reason"] = "TAO converged reason -6"
+    assert c5.check_length(early)
 
 
 def stall_record():
@@ -110,7 +119,7 @@ def stall_record():
     for k in range(3):
         stages.append({"stage": k, "L": schedule[k]["L"], "start_work": work,
                        "start_counts": {"forward": forward - 1, "adjoint": adjoint - 1},
-                       "final": k == 2})
+                       "final": k == 2, "reason": "J stalled: J_k / J_(k-5) = 0.95"})
         rows.append({"iteration": len(rows), "stage": k, "stage_iteration": 0, "J": J,
                      "work": work, "beta": 0.0, "prior_term": 0.0,
                      "prior_L": schedule[k]["L"], "forward": forward, "adjoint": adjoint})
@@ -137,7 +146,10 @@ def test_length_check_with_the_stall_test():
     record = stall_record()
     assert c5.check_length(record, stall=True)
     # the same rows read as end-work stages fail: no stage reached its end work
-    assert not c5.check_length(record)
+    as_end = copy.deepcopy(record)
+    for stage in as_end["stages"]:
+        stage["reason"] = "work 1.0 reached the end work 1000"
+    assert not c5.check_length(as_end)
     early = copy.deepcopy(record)
     rows0 = [r for r in early["iterations"] if r["stage"] == 0]
     early["iterations"].remove(rows0[-1])

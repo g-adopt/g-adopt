@@ -41,8 +41,8 @@ MEMORY_LIMIT_GB = 8.0
 Q1_TOLERANCE = 1e-8
 Q1_NEGATIVE = 1e-4
 # The negative control needs a scale that differs from the current one; a scale of the
-# update before within 1 percent of it is replaced by twice the current scale.
-Q1_CLOSE = 0.01
+# update before within 10 percent of it is replaced by twice the current scale.
+Q1_CLOSE = 0.1
 RIESZ_TOLERANCE = 1e-10
 V2_TOLERANCE = 1e-10
 E_SWITCH_TOLERANCE = 1e-12
@@ -222,7 +222,10 @@ def check_length(record, stall=False):
     Every row has beta 0.0, prior_term 0.0 and the L of its stage; each stage starts after
     the first row at or above the end work before it (with ``stall``: after the 6th
     accepted row of the stage, a row whose J is below the row before); every restart is
-    one forward run and one gradient; the stage limits are written as null.
+    one forward run and one gradient; the stage limits are written as null. A stage that
+    the optimiser ended by its own test (a failed line search, for example; the stage
+    reason names neither the end work nor the stall) moves on to the next stage, as
+    ``continuation.run_continuation`` does; the check prints it and does not test its end.
     """
     schedule = record.get("schedule") or []
     ok = _say(stage_rule.is_length_schedule(schedule), "the schedule has beta 0 throughout",
@@ -238,11 +241,16 @@ def check_length(record, stall=False):
     for r in rows:
         by_stage.setdefault(r["stage"], []).append(r)
     stages = record.get("stages") or []
+    reasons = {s["stage"]: s.get("reason") or "" for s in stages}
     for k, stage in enumerate(schedule[:-1]):
         mine = by_stage.get(k) or []
         if k + 1 not in by_stage:
             continue
         inner = [r for r in mine if (r.get("stage_iteration") or 0) >= 1]
+        own = reasons.get(k, "")
+        if "reached the end work" not in own and not own.startswith("J stalled"):
+            print(f"info  stage {k} ended by the optimiser's own test: {own!r}")
+            continue
         if stall:
             accepted = [b for a, b in zip(mine, mine[1:]) if b["J"] < a["J"]]
             ok &= _say(len(accepted) >= 6 and inner[-1] is accepted[5],
