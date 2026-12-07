@@ -111,6 +111,30 @@ def parse_args(argv=None):
     parser.add_argument("--stage-rtol", type=float, default=None,
                         help="continuation: the fall of the convergence measure that "
                              "ends a regularised stage (default 0.1); for gate runs only")
+    parser.add_argument("--length-schedule", default=None, metavar="SPEC",
+                        help="part 5: lower L over the run with beta = 0 in every stage, "
+                             "'L0:W0,L1:W1,...,Ln' (W the absolute run work at which a "
+                             "stage ends; the last L runs to the budget). Runs through "
+                             "the wrapper at beta 0; --prior-L must equal L0; excludes "
+                             "--continuation, --reg-beta and the --stage-* limits")
+    parser.add_argument("--stage-stall-ratio", type=float, default=None,
+                        help="part 5, ROL with --length-schedule: end a length stage at "
+                             "accepted row k when J_k / J_(k-5) is above this ratio")
+    parser.add_argument("--j0-rescale", action="store_true",
+                        help="part 5, TAO bqnk types: J0 = gamma_k A with gamma_k = "
+                             "(y^T A^-1 y) / (s^T y) of the newest pair (the ROL rule), "
+                             "set in the monitor; every row records j0_scale")
+    parser.add_argument("--two-stage", default=None, metavar="SPEC",
+                        help="part 5: a run in two stages with a model switch at the "
+                             "switch work; SPEC is a JSON file of gadi/ with the settings "
+                             "of both stages (two_stage.py). The per-stage flags "
+                             "(--optimiser, --prior-L, --surface, --alpha-u, "
+                             "--initial-radius, --krylov-max-it, --hessian, --tao-opt) "
+                             "come from SPEC and must not be given")
+    parser.add_argument("--deflate", default=None, metavar="NPZ",
+                        help="part 5, arm R-D1 (ROL, L = 0): the metric A_0 + gamma (A_0 "
+                             "w)(A_0 w)^T with w and gamma of NPZ (deflated.py make); the "
+                             "json beside NPZ must name this mesh, the truth and L 0")
     parser.add_argument("--surface", default="free", choices=("free", "imposed"),
                         help="'imposed' imposes the stored reference velocity of each "
                              "step on the top boundary; 'free' keeps free slip (default)")
@@ -364,13 +388,42 @@ def parse_rol_options(items):
     return options
 
 
+def file_md5(path):
+    import hashlib
+    return hashlib.md5(Path(path).read_bytes()).hexdigest()
+
+
 def main(argv=None):
     args = parse_args(argv)
     output = Path(args.output or f"{args.optimiser}_{args.riesz}.json")
+    if args.two_stage:
+        return main_two_stage(args, output)
     # The options of the Hessian product are checked before the tape is built, so
     # that a wrong combination fails in seconds and not after the taping.
     gn_settings = gauss_newton_settings(args)
     schedule = None
+    import stage_rule
+    stage_flags = (args.stage_w0, args.stage_work, args.stage_iterations, args.stage_rtol)
+    if args.length_schedule:
+        if args.continuation or args.reg_beta is not None:
+            raise SystemExit("--length-schedule excludes --continuation and --reg-beta")
+        if any(v is not None for v in stage_flags):
+            raise SystemExit("--length-schedule turns every --stage-* limit off; do not "
+                             "give them")
+        try:
+            schedule = stage_rule.length_schedule(args.length_schedule)
+        except ValueError as error:
+            raise SystemExit(f"--length-schedule: {error}")
+        if args.prior_L is None or args.prior_L != schedule[0]["L"]:
+            raise SystemExit(f"--prior-L must equal the first L of --length-schedule "
+                             f"({schedule[0]['L']!r}), got {args.prior_L!r}")
+    if args.stage_stall_ratio is not None and not (
+            args.length_schedule and args.optimiser.startswith("rol")):
+        raise SystemExit("--stage-stall-ratio needs --length-schedule and a ROL optimiser")
+    if args.j0_rescale and args.optimiser not in ("tao-bqnkls", "tao-bqnktr"):
+        raise SystemExit("--j0-rescale applies to the TAO bqnk types only")
+    if args.deflate and not (args.optimiser.startswith("rol") and args.prior_L == 0.0):
+        raise SystemExit("--deflate needs a ROL optimiser and --prior-L 0")
     if args.continuation:
         if args.reg_beta is not None or not args.schedule:
             raise SystemExit("--continuation needs --schedule and excludes --reg-beta")
@@ -399,6 +452,25 @@ def main(argv=None):
             schedule[0]["beta"] if schedule else 0.0),
         prior_mean=args.prior_mean, reg_L=args.reg_L,
     )
+    deflation = None
+    if args.deflate:
+        from firedrake import Function
+        from deflated import NORMALISATION_TOLERANCE, DeflatedInnerProduct
+        from deflated import load as load_deflation
+        from spectrum import coordinates_md5
+        try:
+            w_values, gamma, meta = load_deflation(args.deflate, coordinates_md5(problem))
+        except ValueError as error:
+            raise SystemExit(f"--deflate: {error}")
+        w = Function(problem.Tic.function_space(), name="Deflation_Direction")
+        w.dat.data[:] = w_values
+        ip = DeflatedInnerProduct(problem.inner_product, w, gamma)
+        if abs(ip.normalisation - 1.0) > NORMALISATION_TOLERANCE:
+            raise SystemExit(f"--deflate: a_0(w, w) is {ip.normalisation!r}, not 1")
+        problem.inner_product = ip
+        problem.control.riesz_map = ip.riesz_map
+        deflation = dict(meta, file=str(args.deflate), md5=file_md5(args.deflate),
+                         normalisation=ip.normalisation)
     log(f"Problem built: window {problem.window} steps, control dofs "
         f"{problem.Tic.function_space().dim()}, inner product {problem.inner_product.name}, "
         f"initial control error {problem.control_error():.4e}")
@@ -440,14 +512,19 @@ def main(argv=None):
         record["prior_mean"] = args.prior_mean
         record["schedule"] = schedule
         record["schedule_name"] = args.schedule
-        if schedule is not None:
-            import stage_rule
+        if args.length_schedule:
+            record["length_schedule"] = args.length_schedule
+            record["stall_ratio"] = args.stage_stall_ratio
+            run_limits = dict(stage_rule.LENGTH_LIMITS)
+            record["stage_limits"] = stage_rule.limits_record(run_limits)
+        elif schedule is not None:
             limits = stage_rule.default_limits(stage_rule.kind_of(args.optimiser))
             for key, value in (("w0", args.stage_w0), ("stage_work", args.stage_work),
                                ("iterations", args.stage_iterations),
                                ("rtol", args.stage_rtol)):
                 if value is not None:
                     limits[key] = value
+            run_limits = limits
             record["stage_limits"] = limits
         record["prior"]["m0"] = args.prior_mean
         from firedrake import assemble, dx
@@ -457,6 +534,10 @@ def main(argv=None):
         # The product of the Krylov solve and its tolerance, for the TAO types; the
         # choice of --hessian under ``hessian_choice``.
         record.update(gauss_newton_record(gn_settings))
+    if args.j0_rescale:
+        record["j0_rescale"] = True
+    if deflation is not None:
+        record["deflate"] = deflation
 
     kwargs = {"max_it": args.max_it, "initial_radius": args.initial_radius,
               "output": output, "metadata": record,
@@ -474,11 +555,13 @@ def main(argv=None):
         kwargs["bnk_shift"] = args.bnk_shift
         kwargs.update(gn_settings)
         kwargs["gn_expected_terms"] = expected_term_count_box(problem.weights)
+        if args.j0_rescale:
+            kwargs["j0_rescale"] = True
 
     if schedule is not None:
         from continuation import run_continuation
-        recorder = run_continuation(problem, args.optimiser, schedule,
-                                    limits=record["stage_limits"], **kwargs)
+        recorder = run_continuation(problem, args.optimiser, schedule, limits=run_limits,
+                                    stall_ratio=args.stage_stall_ratio, **kwargs)
     else:
         recorder = run(problem, args.optimiser, **kwargs)
 
@@ -509,6 +592,89 @@ def main(argv=None):
             final = Function(problem.Tic.function_space(), name="Control").assign(
                 problem.control.tape_value())
             f.save_function(final, name="Control")
+
+
+TWO_STAGE_FLAGS = {"prior_L": None, "surface": "free", "alpha_u": 0.0,
+                   "initial_radius": 1e-2, "krylov_max_it": 20, "hessian": "full",
+                   "tao_opt": [], "optimiser": "rol-lbfgs", "length_schedule": None,
+                   "continuation": None, "reg_beta": None, "deflate": None,
+                   "j0_rescale": False, "rol_opt": [], "rol_shift": 0.0,
+                   "prior_L_h": None, "prior_L_v": None}
+
+
+def main_two_stage(args, output):
+    """``--two-stage SPEC``: the two stages of ``two_stage.py`` with a model switch."""
+    import two_stage
+    for key, default in TWO_STAGE_FLAGS.items():
+        if getattr(args, key) != default:
+            raise SystemExit(f"--two-stage takes --{key.replace('_', '-')} from SPEC; do "
+                             "not give it")
+    try:
+        spec = two_stage.load_spec(args.two_stage, args.work_budget)
+    except two_stage.SpecError as error:
+        raise SystemExit(f"--two-stage {args.two_stage}: {error}")
+
+    def build(stage):
+        return build_problem(
+            args.checkpoint, window=args.window, alpha_d=args.alpha_d, alpha_s=args.alpha_s,
+            inner_product=args.riesz, initial_guess=args.initial_guess,
+            prior_sigma=args.prior_sigma, prior_L=stage["prior_L"],
+            wall_treatment=args.wall_treatment, prior_wall_bc=args.prior_wall_bc,
+            surface=stage["surface"], alpha_u=stage["alpha_u"])
+
+    def tao_settings(stage):
+        return {"hessian": stage["hessian"], "gn_switch_it": 5, "gn_switch_gtol": 0.0,
+                "krylov_rtol": 1e-2, "krylov_ew": False, "tr_norm": "nodal"}
+
+    def extra_options(stage):
+        return dict({"tao_bnk_ksp_max_it": stage["krylov_max_it"]},
+                    **(stage["tao_options"] or {}))
+
+    def run_kwargs(stage, problem):
+        if stage["optimiser"].startswith("rol"):
+            return {"krylov_max_it": stage["krylov_max_it"], "overrides": {},
+                    "hessian_shift": 0.0}
+        return dict(tao_settings(stage), extra_options=extra_options(stage),
+                    riesz_initial_hessian=True, bnk_shift="identity",
+                    gn_expected_terms=expected_term_count_box(problem.weights))
+
+    def record_settings(problem, stage):
+        block = {"riesz": args.riesz, "weights": problem.weights,
+                 "prior": prior_record(problem, args.riesz), "rol_shift": 0.0,
+                 "rol_options": {}, "norm_obs": problem.norm_obs,
+                 "norm_ic": problem.norm_ic,
+                 "control_dofs": problem.Tic.function_space().dim()}
+        if stage["optimiser"].startswith("rol"):
+            block["tao_options"] = None
+        else:
+            block["tao_options"] = extra_options(stage)
+            block.update(gauss_newton_record(tao_settings(stage)))
+        return block
+
+    record = {"optimiser": "two-stage", "riesz": args.riesz, "window": args.window,
+              "ranks": MPI.COMM_WORLD.size, "max_it": args.max_it,
+              "initial_guess": args.initial_guess, "gradient_rtol": args.gradient_rtol,
+              "work_budget_requested": args.work_budget, "checkpoint": str(args.checkpoint),
+              "provenance": provenance(), "bnk_shift": "identity",
+              "two_stage": spec, "two_stage_file": str(args.two_stage),
+              "two_stage_md5": file_md5(args.two_stage)}
+    recorder, problem = two_stage.run_two_stage(
+        spec, build, run_kwargs, record_settings, output=output, metadata=record,
+        work_budget=args.work_budget, max_it=args.max_it, gradient_rtol=args.gradient_rtol)
+    record["final_control_error"] = float(problem.control_error())
+    record["final_initial_misfit"] = problem.initial_misfit()
+    record["delta_t"], record["window_time"] = problem.delta_t, problem.window_time
+    recorder.metadata = record
+    recorder.write()
+    log(f"Two-stage run finished: {recorder.forward} forward, {recorder.adjoint} adjoint, "
+        f"{recorder.gn_hessian} Gauss-Newton products; stop: {recorder.stop_reason}")
+    if args.save_control:
+        with CheckpointFile(str(output.with_suffix(".h5")), "w") as f:
+            f.save_mesh(problem.mesh)
+            final = Function(problem.Tic.function_space(), name="Control").assign(
+                problem.control.tape_value())
+            f.save_function(final, name="Control")
+    return 0
 
 
 if __name__ == "__main__":

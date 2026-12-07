@@ -77,6 +77,10 @@ class InnerProduct:
     riesz_map: object
     bcs: list = field(default_factory=list)
 
+    def dot(self, x, y):
+        """Inner product of two primal Functions, as a float."""
+        return float(assemble(self.form(x, y)))
+
     def norm(self, x):
         """Norm of a primal Function in this inner product."""
         return sqrt(assemble(self.form(x, x)))

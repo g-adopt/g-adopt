@@ -66,6 +66,7 @@ import pyadjoint.optimization.rol_solver as pyadjoint_rol
 from pyadjoint import MinimizationProblem, stop_annotating
 from pyadjoint.enlisting import Enlist
 from pyadjoint.optimization.tao_solver import PETScVecInterface, RieszMapMat, TAOConvergenceError, TAOSolver
+from bfgs import rol_gamma
 from riesz_hessian import build_preconditioner_matrix, build_shifted_hessian
 from recording import PETSC_LIBRARY, KrylovRecorder, gradient_norms, tao_view_text
 from gauss_newton import HESSIAN_CHOICES, LINEAR_DEFECT_TOLERANCE, build_gauss_newton_hessian
@@ -229,6 +230,25 @@ class Recorder:
         rf.derivative_cb_post = self._derivative_cb
         rf.hessian_cb_pre = self._start("hessian")
         rf.hessian_cb_post = self._hessian_cb
+
+    def rebind(self, problem):
+        """Attach to the reduced functional of a new problem (a model switch, part 5).
+
+        The callbacks that the new reduced functional carries are chained in place of
+        those of the old one, so the garbage collection after a Hessian product of the
+        new problem runs once. ``_call_start`` and ``last_dual_gradient`` belong to the
+        old problem and are cleared. The counts, the call times and the rows of the run
+        are kept, so the in-run work (one pooled mean per call type over the run) does
+        not jump at the switch. The truth of E and of the lateral error is the same
+        state in both problems.
+
+        Args:
+            problem: the new ``InverseProblem``.
+        """
+        self.problem = problem
+        self._call_start = {}
+        self.last_dual_gradient = None
+        self.attach()
 
     def _chain(self, name, *args):
         """Call the callback that was on the reduced functional before ``attach``.
@@ -552,7 +572,7 @@ class FormROLVector(pyadjoint_rol.ROLVector):
         self.ip = ip
 
     def dot(self, yy):
-        return sum(float(assemble(self.ip.form(x, y))) for x, y in zip(self.dat, yy.dat))
+        return sum(self.ip.dot(x, y) for x, y in zip(self.dat, yy.dat))
 
     def riesz_map(self, derivs):
         derivs = derivs if isinstance(derivs, (list, tuple)) else [derivs]
@@ -739,7 +759,8 @@ def run_rol(problem, variant, max_it=20, output=None, metadata=None,
                 return False
             if stage_monitor is not None:
                 reason = stage_monitor.check(inner_self.iteration - 1, gnorm,
-                                             recorder.work())
+                                             recorder.work(),
+                                             J=recorder.iterations[-1].get("J"))
                 if reason is not None:
                     recorder.stage_reason = reason
                     return False
@@ -772,6 +793,10 @@ class InnerProductMatCtx:
 
     Args:
         problem: an ``InverseProblem``, for the control and the inner product.
+
+    Attributes:
+        scale: ``J0 = scale A`` (``--j0-rescale``, part 5 item B2). 1.0 applies A
+            unscaled, the J0 of the path study.
     """
 
     def __init__(self, problem):
@@ -779,11 +804,14 @@ class InnerProductMatCtx:
         self.interface = PETScVecInterface((problem.control.control,))
         self.x = problem.control.control._ad_init_zero()
         self.v = TestFunction(problem.control.control.function_space())
+        self.scale = 1.0
 
     def mult(self, mat, x, y):
         self.interface.from_petsc(x, (self.x,))
         out = assemble(self.ip.form(self.x, self.v))
         self.interface.to_petsc(y, (out,))
+        if self.scale != 1.0:
+            y.scale(self.scale)
 
 
 def _set_lmvm_initial_hessian(tao, problem):
@@ -806,10 +834,14 @@ def _set_lmvm_initial_hessian(tao, problem):
     J0.setUp()
 
     Minv = RieszMapMat(problem.reduced_functional.controls, comm=comm)
+    context = J0.getPythonContext()
 
     class RieszPC:
         def apply(self, pc, x, y):
             Minv.mult(x, y)
+            if context.scale != 1.0:
+                # J0^-1 = A^-1 / scale.
+                y.scale(1.0 / context.scale)
 
     pc = PETSc.PC().createPython(RieszPC(), comm=comm)
     pc.setOperators(J0)
@@ -826,6 +858,62 @@ def _set_lmvm_initial_hessian(tao, problem):
     # The caller keeps these alive for the life of the solve; a petsc4py TAO object
     # cannot carry Python attributes.
     return (J0, Minv, pc, ksp)
+
+
+class J0Rescale:
+    """``J0 = gamma_k A`` for BQNK with the ROL rule (part 5, PLAN-5.md section 8.3).
+
+    ``gamma_k = (y^T A^-1 y) / (s^T y)`` of the newest pair, with ``s`` the step of the
+    accepted control and ``y`` the change of the unprojected dual gradient. sigma
+    cancels. The scale is kept when ``s^T y <= 0``. The monitor of ``run_tao`` calls
+    ``update`` at the end of each iteration; BQNK adds the same pair to its LMVM matrix
+    at the start of the next one (``bqnk.c``, ``TaoBQNKComputeHessian``), so the J0 of
+    that update and of its Krylov solve carries the scale of the newest pair. No
+    objective is evaluated here (REVIEW-5 finding 2). ``stateIncrease`` makes PETSc
+    recompute its cached J0 products (``lmproducts.c``). On the walls ``s`` is zero
+    and the Dirichlet Riesz map gives zero, so both products run over the free nodes.
+
+    Args:
+        problem: the ``InverseProblem``.
+        J0: the Python Mat of ``_set_lmvm_initial_hessian``.
+        keep_history: keep every ``(x, g)`` (gate check Q1 replays them).
+    """
+
+    def __init__(self, problem, J0, keep_history=False):
+        from firedrake import Cofunction
+        self.problem = problem
+        self.J0 = J0
+        self.context = J0.getPythonContext()
+        self.previous = None
+        self.scales = []
+        self.history = [] if keep_history else None
+        self._y = Cofunction(problem.Tic.function_space().dual())
+
+    def update(self, x, g):
+        """The scale after the iteration that ended at control ``x`` (owned entries)
+        with unprojected dual gradient ``g``; None when no new pair was formed."""
+        x, g = np.array(x, dtype=float), np.array(g, dtype=float)
+        if self.history is not None:
+            self.history.append((x.copy(), g.copy()))
+        previous, self.previous = self.previous, (x, g)
+        if previous is None:
+            return None
+        s, y = x - previous[0], g - previous[1]
+        if not np.any(s):
+            # A failed line search restores the old point: no pair, and the gradient
+            # of the old point stays the reference.
+            self.previous = previous
+            return None
+        if MPI.COMM_WORLD.size != 1:
+            raise RuntimeError("j0_rescale is serial only (the box runs are serial)")
+        self._y.dat.data[:] = y
+        riesz = self.problem.inner_product.riesz_map(self._y)
+        gamma, _ = rol_gamma(s, y, np.array(riesz.dat.data_ro))
+        if gamma is not None:
+            self.context.scale = gamma
+            self.J0.stateIncrease()
+        self.scales.append(self.context.scale)
+        return self.context.scale
 
 
 # The Eisenstat-Walker settings of ``--krylov-ew``. ``tao_ksp_ew`` turns the forcing
@@ -983,7 +1071,7 @@ def run_tao(problem, variant, max_it=20, initial_radius=1e-2, extra_options=None
             gradient_rtol=0.0, work_budget=0.0, bnk_shift="identity",
             hessian="full", gn_switch_it=5, gn_switch_gtol=0.0, krylov_rtol=1e-2,
             krylov_ew=False, tr_norm="nodal", gn_expected_terms=None, recorder=None,
-            stage_monitor=None, view_suffix=None):
+            stage_monitor=None, view_suffix=None, j0_rescale=False, after_solve=None):
     """Run one TAO variant on the problem.
 
     Args:
@@ -1025,6 +1113,10 @@ def run_tao(problem, variant, max_it=20, initial_radius=1e-2, extra_options=None
             stops TAO as the budget does, and ``recorder.stage_reason`` holds why.
         view_suffix: inserted into the name of the ``-tao_view`` file, so that the
             stages of a continuation keep one file each.
+        j0_rescale: for the ``bqnk*`` types with the Riesz J0, rescale J0 by the ROL
+            rule at every iteration (``J0Rescale``); each row records ``j0_scale``.
+        after_solve: a callable ``f(tao, j0_refs, rescale)`` called after the solve
+            and before the PETSc objects are released (gate check Q1), or None.
 
     Returns:
         Recorder, with ``final_control`` the last accepted iterate.
@@ -1087,6 +1179,11 @@ def run_tao(problem, variant, max_it=20, initial_radius=1e-2, extra_options=None
     j0_refs = None
     if riesz_initial_hessian and tao.getType() in ("bqnktr", "bqnkls", "bqnktl", "bqnls"):
         j0_refs = _set_lmvm_initial_hessian(tao, problem)
+    rescale = None
+    if j0_rescale:
+        if j0_refs is None:
+            raise ValueError("j0_rescale needs a bqnk type with the Riesz J0")
+        rescale = J0Rescale(problem, j0_refs[0], keep_history=after_solve is not None)
 
     # The per-solve record of the Krylov solver, for the types that have one.
     krylov = None
@@ -1157,15 +1254,23 @@ def run_tao(problem, variant, max_it=20, initial_radius=1e-2, extra_options=None
     def monitor(tao_obj):
         its = tao_obj.getIterationNumber()
         _, f, gnorm, cnorm, xdiff, reason = tao_obj.getSolutionStatus()
-        recorder.mark_iteration(its, tao_gnorm=float(gnorm), radius=float(xdiff),
-                                **diagnostics(tao_obj, xdiff, gnorm))
+        extra = diagnostics(tao_obj, xdiff, gnorm)
+        if rescale is not None:
+            try:
+                extra["j0_scale"] = rescale.update(tao_obj.getSolution().getArray(),
+                                                   recorder.last_dual_gradient)
+            except Exception as error:  # noqa: BLE001 -- see ``diagnostics``
+                diagnostic_errors.append(f"j0 rescale: {type(error).__name__}: {error}")
+                extra["j0_scale"] = None
+        recorder.mark_iteration(its, tao_gnorm=float(gnorm), radius=float(xdiff), **extra)
         if recorder.over_budget():
             recorder.stop_reason = (
                 f"work budget of {recorder.work_budget:.0f} forward-equivalents spent")
             recorder.budget_hit = True
             raise WorkBudgetReached(recorder.stop_reason)
         if stage_monitor is not None:
-            reason = stage_monitor.check(its, float(gnorm), recorder.work())
+            reason = stage_monitor.check(its, float(gnorm), recorder.work(),
+                                         J=recorder.iterations[-1].get("J"))
             if reason is not None:
                 recorder.stage_reason = reason
                 raise WorkBudgetReached(reason)
@@ -1220,6 +1325,8 @@ def run_tao(problem, variant, max_it=20, initial_radius=1e-2, extra_options=None
         # inside an iteration. They are kept, so that no solve is lost.
         recorder.final_diagnostics.setdefault("krylov_solves_unassigned", []).extend(
             krylov.pop_solves())
+    if after_solve is not None:
+        after_solve(tao, j0_refs, rescale)
     # Both references were only kept alive for the solve; a petsc4py TAO cannot hold
     # Python attributes, so the Python side has to own them until here.
     del j0_refs, pmat, pmat_context, shifted_mat, shifted_context, gn_mat, gn_context

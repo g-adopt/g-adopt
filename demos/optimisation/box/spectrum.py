@@ -11,6 +11,20 @@ Usage:
         --json second.json [--hessian gn|full]
     python spectrum.py second STATE --first first.npz --prior-L-h LH --prior-L-v LV ...
     python spectrum.py combine --gn second-gn.npz --full second-full.npz --json out.json
+    python spectrum.py probe STATE --vectors second.npz --count 10 --point truth
+        --prior-L L --surface imposed [--alpha-u A] --json probe.json
+        [--control-h5 record.h5 --point control] [--allow-other-point]
+
+Part 5 (NOTES/team/next-ideas/PLAN-5.md section 10.4): ``first``, ``second`` and ``probe``
+take the forward model (``--surface``, ``--alpha-u``) and write it into their outputs.
+``second`` refuses a first pass of another model (exit 2); a first pass without a model
+field (every part-1 file) counts as model T (free slip, alpha_u 0). ``second`` also saves
+``AV``. ``probe`` applies the Gauss-Newton product of its own model at a point to the
+first ``--count`` saved Ritz vectors of a second pass (of any model) and writes the
+Rayleigh quotients ``v^T H v / v^T A v`` and the residuals; it refuses vectors whose
+``coordinates_md5``, point or L (read from the ``second.json`` beside the vector file)
+differ from its own, except the point with ``--allow-other-point`` (the R-D1 pre-check
+evaluates the vector of the truth at the first guess and at a saved control).
 
 ``first`` replays the tape at the point, draws ``Omega = A_omega^-1 g`` (g Gaussian
 duals, zero on the walls, A at ``--omega-L``) and applies ``H_GN`` to every column. It
@@ -51,14 +65,31 @@ ANISOTROPY_COUNT = 20
 PRIOR_MEANS = ("observed-average", "true-average", "true-average-raw")
 
 
-def build(state, window, length=None, length_h=None, length_v=None):
+def build(state, window, length=None, length_h=None, length_v=None, surface="free",
+          alpha_u=0.0):
     """The box problem of the path study with the metric of one length (or two)."""
     from problem import build_problem
     return build_problem(state, window=window, alpha_d=0.0, alpha_s=0.0,
                          inner_product="regularisation", initial_guess="observed",
                          prior_sigma=SIGMA, prior_L=length, prior_L_h=length_h,
                          prior_L_v=length_v, wall_treatment="pinned",
-                         prior_wall_bc="dirichlet")
+                         prior_wall_bc="dirichlet", surface=surface, alpha_u=alpha_u)
+
+
+def model_name(surface, alpha_u):
+    """T (free slip), TU (free slip with the velocity term) or I (imposed velocities)."""
+    if surface == "imposed":
+        return "I"
+    return "TU" if alpha_u > 0 else "T"
+
+
+def model_of(data):
+    """``(surface, alpha_u)`` of a first or second pass (npz or json); a file without a
+    model field is a part-1 file of model T."""
+    keys = data.files if hasattr(data, "files") else data
+    if "surface" not in keys:
+        return "free", 0.0
+    return str(data["surface"]), float(data["alpha_u"])
 
 
 def pinned_truth(problem):
@@ -170,7 +201,8 @@ def walls(problem):
 def first_pass(args):
     from problem import make_inner_product
     from pyadjoint import stop_annotating
-    problem = build(args.state, args.window, length=L22)
+    problem = build(args.state, args.window, length=L22, surface=args.surface,
+                    alpha_u=args.alpha_u)
     with stop_annotating():
         m = point_value(problem, args.point)
         J = float(problem.reduced_functional(m))
@@ -186,10 +218,13 @@ def first_pass(args):
         Ybar = ops.products(Omega, gauss_newton_product(problem))
     np.savez(args.out, omega=Omega, ybar=Ybar, J=J, point=args.point, seed=args.seed,
              omega_L=args.omega_L, coordinates_md5=md5,
-             window=args.window, product_times=np.array(ops.product_times))
+             window=args.window, product_times=np.array(ops.product_times),
+             surface=args.surface, alpha_u=args.alpha_u)
     info = {"step": "first", "point": args.point, "J": J, "directions": args.directions,
             "seed": args.seed, "omega_L": args.omega_L, "n": int(n),
-            "product_times": ops.product_times, "coordinates_md5": md5}
+            "product_times": ops.product_times, "coordinates_md5": md5,
+            "surface": args.surface, "alpha_u": args.alpha_u,
+            "model": model_name(args.surface, args.alpha_u)}
     _write_json(info, args.json)
     return 0
 
@@ -244,8 +279,13 @@ def anisotropy(problem, V, count=ANISOTROPY_COUNT):
 def second_pass(args):
     from pyadjoint import stop_annotating
     first = np.load(args.first)
+    if model_of(first) != (args.surface, args.alpha_u):
+        print(f"the first pass {args.first} has the model {model_of(first)}, the second "
+              f"pass asks for {(args.surface, args.alpha_u)}", file=sys.stderr)
+        return 2
     problem = build(args.state, int(first["window"]), length=args.prior_L,
-                    length_h=args.prior_L_h, length_v=args.prior_L_v)
+                    length_h=args.prior_L_h, length_v=args.prior_L_v,
+                    surface=args.surface, alpha_u=args.alpha_u)
     md5 = coordinates_md5(problem)
     if md5 != str(first["coordinates_md5"]):
         print(f"the first pass {args.first} has another mesh or dof order", file=sys.stderr)
@@ -267,7 +307,8 @@ def second_pass(args):
         # The products are saved before any reading, so that a failed reading cannot
         # lose them.
         np.savez(args.out, V=result["V"], Q=result["Q"], T=result["T"], U=result["U"],
-                 HQ=result["HQ"], eigenvalues=lam, rho=result["rho"], hessian=args.hessian)
+                 HQ=result["HQ"], eigenvalues=lam, rho=result["rho"], hessian=args.hessian,
+                 AV=ops.b(result["V"]), surface=args.surface, alpha_u=args.alpha_u)
         single = aniso = bias = None
         reading_errors = []
         if args.hessian == "gn":
@@ -286,7 +327,91 @@ def second_pass(args):
             "eigenvalues": lam.tolist(), "rho": result["rho"].tolist(),
             "single_pass": single, "anisotropy": aniso, "bias": bias,
             "product_times": ops.product_times, "first": str(args.first),
-            "coordinates_md5": md5, "reading_errors": reading_errors}
+            "coordinates_md5": md5, "reading_errors": reading_errors,
+            "surface": args.surface, "alpha_u": args.alpha_u,
+            "model": model_name(args.surface, args.alpha_u)}
+    _write_json(info, args.json)
+    return 0
+
+
+def probe_identity_errors(vectors_info, md5, point, length, allow_other_point=False):
+    """Why a vector file cannot be probed here; empty when it can (numpy only).
+
+    The model of the vectors may differ from the probe's (the main case of item B4); the
+    mesh (``coordinates_md5``), the point and the L of the metric must agree, the point
+    unless ``allow_other_point``.
+    """
+    errors = []
+    if vectors_info.get("coordinates_md5") != md5:
+        errors.append("the vectors come from another mesh or dof order")
+    if vectors_info.get("L") != length:
+        errors.append(f"the vectors are A-orthonormal for L {vectors_info.get('L')!r}, the "
+                      f"probe uses L {length!r}")
+    if not allow_other_point and vectors_info.get("point") != point:
+        errors.append(f"the vectors come from the point {vectors_info.get('point')!r}, the "
+                      f"probe is at {point!r}")
+    return errors
+
+
+def rayleigh(V, HV, AV, binv):
+    """Rayleigh quotients ``v^T H v / v^T A v`` and relative residuals
+    ``||H v - q A v||_{A^-1} / ||H v||_{A^-1}`` of the columns (numpy, ``binv`` the map
+    ``A^-1`` of dual columns)."""
+    quotients = np.einsum("ij,ij->j", V, HV) / np.einsum("ij,ij->j", V, AV)
+    R = HV - AV * quotients
+
+    def a_inv_norm(X):
+        return np.sqrt(np.abs(np.einsum("ij,ij->j", X, binv(X))))
+    return quotients, a_inv_norm(R) / a_inv_norm(HV)
+
+
+def probe(args):
+    from firedrake import CheckpointFile, Function
+    from pyadjoint import stop_annotating
+    vectors_path = Path(args.vectors)
+    vectors_info = json.loads(vectors_path.with_name("second.json").read_text())
+    data = np.load(vectors_path)
+    problem = build(args.state, args.window, length=args.prior_L, surface=args.surface,
+                    alpha_u=args.alpha_u)
+    md5 = coordinates_md5(problem)
+    point = args.point if args.point != "control" else f"control:{args.control_h5}"
+    errors = probe_identity_errors(vectors_info, md5, args.point, args.prior_L,
+                                   args.allow_other_point)
+    if errors:
+        print("probe refused: " + "; ".join(errors), file=sys.stderr)
+        return 2
+    with stop_annotating():
+        if args.point == "control":
+            if not args.control_h5:
+                print("--point control needs --control-h5", file=sys.stderr)
+                return 2
+            sys.path.insert(0, str(Path(__file__).resolve().parent / "prior_campaign"))
+            from lateral_error import _coordinates, coordinate_permutation
+            with CheckpointFile(args.control_h5, "r") as f:
+                mesh = f.load_mesh("firedrake_default_extruded")
+                saved = f.load_function(mesh, "Control")
+                # The saved control lives on its own copy of the mesh: its nodes are put
+                # on this problem by their coordinates (as lateral_error.py does).
+                index = coordinate_permutation(_coordinates(mesh), _coordinates(problem.mesh))
+                m = Function(problem.Tic.function_space())
+                m.dat.data[:] = np.asarray(saved.dat.data_ro)[index]
+        else:
+            m = point_value(problem, args.point)
+        J = float(problem.reduced_functional(m))
+        ops = Operators(problem)
+        V = np.array(data["V"][:, :args.count])
+        HV = ops.products(V, gauss_newton_product(problem))
+        AV = ops.b(V)
+        quotients, residuals = rayleigh(V, HV, AV, ops.binv)
+    info = {"step": "probe", "point": point, "J": J, "L": args.prior_L,
+            "surface": args.surface, "alpha_u": args.alpha_u,
+            "model": model_name(args.surface, args.alpha_u),
+            "vectors": str(vectors_path), "vectors_model": vectors_info.get("model", "T"),
+            "vectors_point": vectors_info.get("point"),
+            "vectors_eigenvalues": vectors_info["eigenvalues"][:args.count],
+            "rayleigh_quotients": quotients.tolist(), "residuals": residuals.tolist(),
+            "coordinates_md5": md5, "product_times": ops.product_times,
+            "control_error": float(problem.control_error(m))}
     _write_json(info, args.json)
     return 0
 
@@ -317,6 +442,11 @@ def _write_json(info, path):
     print(text if len(text) < 4000 else text[:4000] + "\n...")
 
 
+def _model_arguments(p):
+    p.add_argument("--surface", choices=("free", "imposed"), default="free")
+    p.add_argument("--alpha-u", type=float, default=0.0)
+
+
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     sub = parser.add_subparsers(dest="command", required=True)
@@ -329,6 +459,7 @@ def parse_args(argv=None):
     p.add_argument("--directions", type=int, default=DIRECTIONS)
     p.add_argument("--seed", type=int, default=SEED)
     p.add_argument("--omega-L", type=float, default=L22)
+    _model_arguments(p)
     p = sub.add_parser("second")
     p.add_argument("state")
     p.add_argument("--first", required=True)
@@ -338,6 +469,20 @@ def parse_args(argv=None):
     p.add_argument("--prior-L-h", type=float, default=None)
     p.add_argument("--prior-L-v", type=float, default=None)
     p.add_argument("--hessian", choices=("gn", "full"), default="gn")
+    _model_arguments(p)
+    p = sub.add_parser("probe")
+    p.add_argument("state")
+    p.add_argument("--vectors", required=True, help="a second.npz; its second.json must "
+                   "be beside it")
+    p.add_argument("--count", type=int, default=10)
+    p.add_argument("--point", choices=("first-guess", "truth", "control"), required=True)
+    p.add_argument("--control-h5", default=None, help="the saved control of --point control")
+    p.add_argument("--allow-other-point", action="store_true",
+                   help="probe vectors of another point (the R-D1 pre-check)")
+    p.add_argument("--prior-L", type=float, required=True)
+    p.add_argument("--window", type=int, default=80)
+    p.add_argument("--json", default=None)
+    _model_arguments(p)
     p = sub.add_parser("combine")
     p.add_argument("--gn", required=True)
     p.add_argument("--full", required=True)
@@ -352,7 +497,7 @@ def main(argv=None):
     args = parse_args(argv)
     if args.command == "combine":
         return combine(args)
-    return {"first": first_pass, "second": second_pass}[args.command](args)
+    return {"first": first_pass, "second": second_pass, "probe": probe}[args.command](args)
 
 
 if __name__ == "__main__":
