@@ -230,9 +230,17 @@ def value_of(rows, level, key):
 
 
 def lateral_run(run):
-    """The ``Run`` with the rows that hold a lateral value; None when there is none."""
+    """The ``Run`` with the rows that hold a lateral value; None when there is none.
+
+    ``end`` stays the work of the last row of the full run, so that the coverage of a
+    level does not depend on which rows hold a value (REVIEW-IMPL-5 finding 2).
+    """
     rows = [r for r in run.rows if r.get(LATERAL) is not None]
-    return ur.Run(run.name, rows, run.stop_reason) if rows else None
+    if not rows:
+        return None
+    out = ur.Run(run.name, rows, run.stop_reason)
+    out.end = run.end
+    return out
 
 
 def lateral_value(run, level):
@@ -246,8 +254,19 @@ def lateral_value(run, level):
 
 def lateral_levels(challenger, reference, reading):
     """The candidate levels up to ``reading`` that both runs can evaluate and that pass
-    the lateral floor guard, with a note for each dropped level."""
+    the lateral floor guard, with a note for each dropped level.
+
+    When the reading level itself has no row in [W/2, W] for either run, the reading is
+    not evaluable (no candidate level at all): a lower level would repeat older data
+    under the label of the later reading. Only the floor guard drops a level and lets a
+    lower one replace it, as in the E rule.
+    """
     valid, notes = [], []
+    missing = [run.name for run in (challenger, reference)
+               if lateral_value(run, reading)[1] is None]
+    if missing:
+        return [], [f"lateral: the reading {reading:g} is not evaluable (no row of "
+                    f"{missing} in [{reading / 2:g}, {reading:g}])"]
     for level in pr.levels_to(reading):
         missing = [run.name for run in (challenger, reference)
                    if lateral_value(run, level)[1] is None]
@@ -385,7 +404,7 @@ def two_stage_rows(record, prices):
     return out
 
 
-def priced_runs(records, groups=None, pool=None):
+def priced_runs(records, groups=None, pool=None, per_model=False):
     """``Run`` objects: single-model records with prices pooled over ``groups`` (dict of
     lists of names; None: one group of all single-model records), two-stage records with
     ``model_prices`` of all records.
@@ -393,9 +412,19 @@ def priced_runs(records, groups=None, pool=None):
     Args:
         pool: names whose call times give the prices of every single-model record (item
             a: the AL records and their partners); None pools each group over itself.
+        per_model: price the single-model records with ``model_prices`` too, so that
+            every row of one model carries one price set (item V, PLAN-5.md 6.3).
     """
     runs = {}
     single = [n for n, r in records.items() if r.get("optimiser") != "two-stage"]
+    if per_model:
+        prices = {"per model": model_prices(records)}
+        for n, record in records.items():
+            p = prices["per model"]
+            rows = (two_stage_rows(record, p) if n not in single
+                    else ur.priced_rows(record, p[model(n)]))
+            runs[n] = ur.Run(n, rows, record.get("stop_reason"))
+        return runs, prices
     groups = groups or {"all": single}
     prices = {}
     for group, names in groups.items():
@@ -457,12 +486,43 @@ def rows_identical(rows, reference_rows):
     return True, "bitwise" if bitwise else "to 1e-12 with equal Krylov solves"
 
 
-def length_messages(name, record, references=None):
-    """The items of PLAN-5.md 4.5 beyond the settings of the base arm."""
+OWN_STOPS = ("TAO converged reason", "ROL status test")
+
+
+def own_stop(reason):
+    """Whether a stage reason names the optimiser's own stop (REVIEW-IMPL-5, answer 4)."""
+    return any((reason or "").startswith(text) for text in OWN_STOPS)
+
+
+def own_stop_notes(record):
+    """One note for every stage before the last that the optimiser ended by its own test
+    (accepted: the schedule was shortened by the optimiser)."""
+    stages = record.get("stages") or []
+    return [f"stage {s['stage']} ended by the optimiser's own stop at work "
+            f"{s.get('end_work', float('nan')):.1f} ({s.get('reason')!r}): the schedule "
+            "was shortened by the optimiser"
+            for s in stages[:-1] if own_stop(s.get("reason"))]
+
+
+def length_messages(name, record, references=None, tiny=False):
+    """The items of PLAN-5.md 4.5 beyond the settings of the base arm.
+
+    ``tiny``: a gate run with small end works; the schedule of the record is tested (its
+    L values must be the arm's).
+    """
     spec = ARMS[name]
     messages = []
     planned = stage_rule.length_schedule(spec["length_schedule"])
-    if record.get("length_schedule") != spec["length_schedule"]:
+    if tiny:
+        try:
+            own = stage_rule.length_schedule(record.get("length_schedule") or "")
+        except ValueError as error:
+            return [f"length_schedule: {error}"]
+        if [s["L"] for s in own] != [s["L"] for s in planned]:
+            messages.append(f"length_schedule {record.get('length_schedule')!r} has other "
+                            f"L than the arm {spec['length_schedule']!r}")
+        planned = own
+    elif record.get("length_schedule") != spec["length_schedule"]:
         messages.append(f"length_schedule {record.get('length_schedule')!r}, the arm has "
                         f"{spec['length_schedule']!r}")
     if record.get("schedule") != planned:
@@ -493,10 +553,11 @@ def length_messages(name, record, references=None):
             break
     by_stage = stage_rows(record)
     stages = record.get("stages") or []
+    reasons = {s["stage"]: s.get("reason") for s in stages}
     for k, stage in enumerate(planned[:-1]):
         mine = by_stage.get(k) or []
         later = by_stage.get(k + 1)
-        if later is None:
+        if later is None or own_stop(reasons.get(k)):
             continue
         inner = [r for r in mine if (r.get("stage_iteration") or 0) >= 1]
         if not inner or inner[-1]["work"] < stage["end_work"]:
@@ -514,6 +575,8 @@ def length_messages(name, record, references=None):
         if restart != (1, 1):
             messages.append(f"stage {k} restart (forward, gradient) {restart}, not (1, 1)")
     other = STAGE0_IDENTITY.get(name)
+    if other and not tiny and other not in (references or {}):
+        messages.append(f"stage-0 identity not checked: {other} missing")
     if other and references and other in references:
         mine = [r for r in by_stage.get(0) or []]
         ok, text = rows_identical(mine[:-1] if len(by_stage) > 1 else mine,
@@ -561,7 +624,10 @@ def two_stage_messages(name, record, references=None, tiny=False):
         messages.append("no stage-2 row")
         return messages
     inner = [r for r in one if (r.get("stage_iteration") or 0) >= 1]
-    if not inner or inner[-1]["work"] < w1 or any(r["work"] >= w1 for r in inner[:-1]):
+    stage1_reason = ((record.get("stages") or [{}])[0]).get("reason")
+    if own_stop(stage1_reason):
+        pass  # accepted with a note (own_stop_notes)
+    elif not inner or inner[-1]["work"] < w1 or any(r["work"] >= w1 for r in inner[:-1]):
         messages.append(f"the switch row is not the first stage-1 row at or above {w1:g}")
     last, first = one[-1], two[0]
     jump = (first["forward"] - last["forward"], first["adjoint"] - last["adjoint"])
@@ -572,6 +638,15 @@ def two_stage_messages(name, record, references=None, tiny=False):
     if switch.get("taping_forward") != 1:
         messages.append("the taping run of problem 2 is not counted")
     messages += switch_work_messages(record)
+    if not tiny:
+        expected = {"window": pr.WINDOW, "work_budget_requested": pr.BUDGET,
+                    "max_it": pr.MAX_IT, "gradient_rtol": pr.GRADIENT_RTOL,
+                    "initial_guess": "observed", "checkpoint": pr.REFERENCE_STATE}
+        for key, value in expected.items():
+            if record.get(key) != value:
+                messages.append(f"{key} is {record.get(key)!r}, the plan has {value!r}")
+        if spec["stages"][0] not in (references or {}):
+            messages.append(f"stage-1 identity not checked: {spec['stages'][0]} missing")
     if references and spec["stages"][0] in references:
         partner = spec["stages"][0]
         ok, text = rows_identical(one[:-1], references[partner]["iterations"])
@@ -659,7 +734,7 @@ def validity(name, record, references=None, beta_json=None, tiny=False):
     kind = spec["kind"]
     if kind == "length":
         messages = pr.validity(spec["base"], record, tiny=tiny, spec=spec)
-        messages += length_messages(name, record, references)
+        messages += length_messages(name, record, references, tiny)
     elif kind == "fixed":
         messages = pr.validity(name, record, tiny=tiny, spec=spec)
     elif kind == "q":
@@ -798,6 +873,10 @@ def apply_a(records, e_floor, references=None, checks=None, offline=None):
         out["main"][name] = result
         out["answers"][name] = (_answer_a(result["verdict"], METHODS[name]) if ok
                                 else "no verdict: a record is not valid")
+        stops = own_stop_notes(records[name])
+        if stops:
+            out["notes"].setdefault(name, []).extend(stops)
+            out["answers"][name] += "; the schedule was shortened by the optimiser"
         out["test1"][name] = pair(name, "R-L2", runs, records, e_floor, offline)
         if family(name) == "G":
             out["notes"].setdefault(name, []).append("class at 200 not read (few rows)")
@@ -1061,11 +1140,7 @@ def apply_v(records, e_floor, references=None, checks=None, offline=None):
     if "G-TU" not in records:
         raise RuleError("item v needs G-TU")
     messages, valid = validate(records, references, checks=checks)
-    groups = {}
-    for n, r in records.items():
-        if r.get("optimiser") != "two-stage":
-            groups.setdefault(model(n), []).append(n)
-    runs, prices = priced_runs(records, groups)
+    runs, prices = priced_runs(records, per_model=True)
     out = {"item": "v", "valid": {n: n in valid for n in records}, "validity": messages,
            "prices": prices, "pairs": {}, "answers": {}, "readings": {},
            "statement": VELOCITY_STATEMENT}
@@ -1077,6 +1152,11 @@ def apply_v(records, e_floor, references=None, checks=None, offline=None):
             if kind == "main":
                 out["answers"][first] = (_answer_v(first, result) if ok
                                          else "no verdict: a record is not valid")
+                stops = own_stop_notes(records[first])
+                if stops:
+                    out.setdefault("notes", {}).setdefault(first, []).extend(stops)
+                    out["answers"][first] += ("; stage 1 was shortened by the optimiser "
+                                              "before the switch work")
                 out["answers"][first + " class at 400"] = (
                     result["lateral"]["classes"][400.0] if result["lateral"]
                     else result["E"]["classes"][400.0])
@@ -1156,6 +1236,10 @@ def report(out):
         lines.append(_pair_line("R-D1 against R-I", out["R-D1 against R-I"]))
         lines.append(f"  pre-check quotient {_fmt(out['precheck_quotient'])}; answer: "
                      f"{out['answer']}")
+    if out["item"] == "v":
+        for name, notes in (out.get("notes") or {}).items():
+            for note in notes:
+                lines.append(f"  note {name}: {note}")
     for key, value in (out.get("readings") or {}).items():
         lines.append(f"  reading {key}: {value}")
     if out.get("statement"):

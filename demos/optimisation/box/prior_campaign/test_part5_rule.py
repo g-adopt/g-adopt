@@ -260,8 +260,35 @@ def test_level_without_a_row_in_the_window_is_not_evaluable():
     value, row = rule.lateral_value(challenger, 800.0)
     assert value is None
     out = rule.lateral_compare(challenger, run_of(rc, "R-C"), 800.0)
-    assert any("800 not evaluable" in n for n in out["notes"])
-    assert out["level"] != 800.0
+    assert any("reading 800 is not evaluable" in n for n in out["notes"])
+    assert out["class"] == ur.NOT_EVALUABLE and out["level"] is None
+
+
+def synthetic_run(name, points, stop="work budget of 800 forward-equivalents spent"):
+    rows = [{"iteration": i, "work": w, LAT: v, "control_error": v / 30.0}
+            for i, (w, v) in enumerate(points)]
+    return ur.Run(name, rows, stop)
+
+
+def test_review_case_no_row_in_the_window_of_the_reading():
+    # REVIEW-IMPL-5 finding 2: a challenger with rows at 190 and 410 must not get a class
+    # for the reading at 400 from the row at 190.
+    reference = synthetic_run("R", [(2.0 + 10 * k, 1.0 - 0.001 * k) for k in range(90)])
+    challenger = synthetic_run("X", [(2.0, 1.0), (190.0, 0.2), (410.0, 0.1), (900.0, 0.05)])
+    out = rule.lateral_compare(challenger, reference, 400.0)
+    assert out["class"] == ur.NOT_EVALUABLE and out["level"] is None
+
+
+def test_review_case_reference_column_one_row_short_keeps_level_800():
+    points = [(2.0 + 10 * k, 1.0 - 0.005 * k) for k in range(81)]   # last row at 802
+    reference = synthetic_run("R", points)
+    reference.rows[-1][LAT] = None
+    full_end = reference.end
+    challenger = synthetic_run("X", [(2.0 + 10 * k, 0.5 - 0.002 * k) for k in range(81)])
+    lateral = rule.lateral_run(reference)
+    assert lateral.end == full_end == 802.0
+    out = rule.lateral_compare(rule.lateral_run(challenger), lateral, 800.0)
+    assert out["level"] == 800.0
 
 
 def test_e_rule_keeps_no_window_a_5_025_reads_the_row_at_51():
@@ -673,7 +700,9 @@ def make_two_stage(name):
                       times["gn_hessian_times"][:last["gn_hessian"]]}
         one[-1]["work"] = rule.in_run_work({k: last[k] for k in offsets if k != "gradient"} |
                                            {"adjoint": last["adjoint"]}, prefix)
-    record = {"optimiser": "two-stage", "two_stage": rule.spec_file(name),
+    common = {k: a[k] for k in ("window", "work_budget_requested", "max_it",
+                                "gradient_rtol", "initial_guess", "checkpoint")}
+    record = {**common, "optimiser": "two-stage", "two_stage": rule.spec_file(name),
               "stage_settings": [block(first_arm), block(second_arm)],
               "switch": {"taping_forward": 1}, "provenance": {"commit": "c0ffee00"},
               "stop_reason": b["stop_reason"], "iterations": one + two,
@@ -821,3 +850,68 @@ def test_part5_jobs_use_au88_12gb_and_the_guards(script):
     env = (HERE / "gadi" / "part5_env.sh").read_text()
     assert 'gadi-cpu-clx-1114' in env and "exit 3" in env and "exit 4" in env
     assert env.index("NODE_GUARD") < env.index("ideas_env.sh")
+
+
+# ---- round 2 of the code review (REVIEW-IMPL-5) ----
+
+def test_missing_identity_reference_is_a_message_outside_tiny():
+    record = make_length("N-AL", "N-L50")
+    assert any("stage-0 identity not checked: N-L50 missing" in m
+               for m in rule.validity("N-AL", record))
+    assert not any("identity" in m for m in rule.validity("N-AL", record, tiny=True))
+    two = make_two_stage("V-RG")
+    assert any("stage-1 identity not checked: R-I missing" in m
+               for m in rule.validity("V-RG", two))
+
+
+def test_tiny_length_record_takes_its_own_schedule():
+    record = make_length("G-AL", "G-L50")
+    spec = f"0.5:10,{pr.L22!r}:25,0.1"
+    record["length_schedule"] = spec
+    record["schedule"] = stage_rule.length_schedule(spec)
+    assert not any("length_schedule" in m or "stages of the record" in m
+                   for m in rule.length_messages("G-AL", record, tiny=True))
+    record["length_schedule"] = "0.5:10,0.3:25,0.1"
+    assert any("other L" in m for m in rule.length_messages("G-AL", record, tiny=True))
+
+
+@pytest.mark.parametrize("key, value", [("window", 5), ("work_budget_requested", 400.0),
+                                        ("max_it", 40), ("gradient_rtol", 0.0),
+                                        ("initial_guess", "average"), ("checkpoint", "x.h5")])
+def test_two_stage_common_settings(key, value):
+    record = make_two_stage("V-GG")
+    record[key] = value
+    assert any(key in m for m in rule.validity("V-GG", record, v_references()))
+    assert not any(m.startswith(key) for m in rule.validity("V-GG", record, tiny=True))
+
+
+def test_item_v_one_price_set_per_model():
+    out = rule.apply_v(v_records(), E_FLOOR, v_references())
+    assert set(out["prices"]) == {"per model"}
+    assert set(out["prices"]["per model"]) == {"I", "TU", "T"}
+
+
+def test_own_stop_of_a_length_stage_is_accepted_with_a_note():
+    records = dict(al_records(), **{"N-L50": real("N-L50")})
+    record = records["N-AL"]
+    for row in record["iterations"]:
+        if row["stage"] == 0 and row["stage_iteration"] > 0:
+            row["work"] *= 0.5
+    refs = {"N-L50": real("N-L50")}
+    assert any("ended before" in m for m in rule.validity("N-AL", record, refs))
+    record["stages"][0].update(reason="TAO converged reason -6", end_work=70.0)
+    assert not any("ended before" in m for m in rule.validity("N-AL", record, refs))
+    out = rule.apply_a(records, E_FLOOR, refs)
+    assert out["answers"]["N-AL"].endswith("the schedule was shortened by the optimiser")
+    assert any("own stop" in n for n in out["notes"]["N-AL"])
+
+
+def test_own_stop_of_stage_1_of_a_two_stage_run():
+    record = make_two_stage("V-RG")
+    ones = [r for r in record["iterations"] if r["stage"] == 0]
+    ones[-2]["work"] = 205.0
+    assert any("switch row" in m for m in rule.validity("V-RG", record, v_references()))
+    record["stages"][0]["reason"] = "ROL status test"
+    record["stages"][0]["end_work"] = 205.0
+    assert not any("switch row" in m for m in rule.validity("V-RG", record, v_references()))
+    assert rule.own_stop_notes(record)
