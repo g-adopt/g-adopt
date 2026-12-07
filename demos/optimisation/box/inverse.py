@@ -454,7 +454,6 @@ def main(argv=None):
     )
     deflation = None
     if args.deflate:
-        from firedrake import Function
         from deflated import NORMALISATION_TOLERANCE, DeflatedInnerProduct
         from deflated import load as load_deflation
         from spectrum import coordinates_md5
@@ -527,7 +526,6 @@ def main(argv=None):
             run_limits = limits
             record["stage_limits"] = limits
         record["prior"]["m0"] = args.prior_mean
-        from firedrake import assemble, dx
         record["prior"]["m0_norm"] = float(
             assemble(problem.regulariser.m0 ** 2 * dx) ** 0.5)
     if not args.optimiser.startswith("rol"):

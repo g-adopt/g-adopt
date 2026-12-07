@@ -1257,7 +1257,7 @@ def run_tao(problem, variant, max_it=20, initial_radius=1e-2, extra_options=None
         extra = diagnostics(tao_obj, xdiff, gnorm)
         if rescale is not None:
             try:
-                extra["j0_scale"] = rescale.update(tao_obj.getSolution().getArray(),
+                extra["j0_scale"] = rescale.update(tao_obj.getSolution().getArray(readonly=True),
                                                    recorder.last_dual_gradient)
             except Exception as error:  # noqa: BLE001 -- see ``diagnostics``
                 diagnostic_errors.append(f"j0 rescale: {type(error).__name__}: {error}")
