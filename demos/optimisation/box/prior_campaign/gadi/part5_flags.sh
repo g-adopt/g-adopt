@@ -33,6 +33,17 @@ PART5_REPLAYS=(P-R-L2 P-N-L10 P-G-L22 P-R-I P-G-TU)
 # R-D1 runs after its pre-check (PLAN-5.md 11.3); G-L10 only if G-AL wins (4.2).
 PART5_LATER=(R-D1 G-L10)
 
+replay_budget() {
+    # $1: a replay arm. The work budget of the replays of item P, in one place. 800 is the
+    # budget of the old runs (DECISIONS item 38). Sia decides whether the TAO replays run
+    # to 850 (REVIEW-IMPL-5, answer 1): that is the second line alone.
+    case $1 in
+    P-R-L2|P-R-I)          echo 800 ;;
+    P-N-L10|P-G-L22|P-G-TU) echo 800 ;;
+    *) echo "replay_budget: unknown replay $1" >&2; return 1 ;;
+    esac
+}
+
 part5_args() {
     # $1: the arm. Prints its flags, one per line.
     case $1 in
@@ -68,9 +79,11 @@ part5_args() {
     V-RG|V-GG|H-TU)
         printf '%s\n' "${COMMON[@]}" "${PINNED[@]}" --two-stage "$PART5_GADI/two_stage_$1.json" ;;
     P-R-L2|P-N-L10|P-G-L22)
-        ( source "$PART5_GADI/path_flags.sh" && arm_args "${1#P-}" ) ;;
+        ( source "$PART5_GADI/path_flags.sh" && arm_args "${1#P-}" ) || return 1
+        printf '%s\n' --work-budget "$(replay_budget "$1")" ;;
     P-R-I|P-G-TU)
-        ideas_args "${1#P-}" ;;
+        ideas_args "${1#P-}" || return 1
+        printf '%s\n' --work-budget "$(replay_budget "$1")" ;;
     *) echo "part5_args: unknown arm $1" >&2; return 1 ;;
     esac
 }

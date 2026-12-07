@@ -161,7 +161,13 @@ def test_replay_flags_are_the_old_flags(replay, script, arm):
         command = f"source {HERE / 'gadi' / 'ideas_flags.sh'} && ideas_args {arm}"
     old = subprocess.run(["bash", "-c", command], capture_output=True, text=True,
                          check=True).stdout.split("\n")
-    assert flags(replay) == [a for a in old if a]
+    new = flags(replay)
+    # the old flags, then the replay budget of part5_flags.sh (the last value wins)
+    assert new[:-2] == [a for a in old if a]
+    assert new[-2] == "--work-budget"
+    budget = subprocess.run(["bash", "-c", f"source {FLAGS} && replay_budget {replay}"],
+                            capture_output=True, text=True, check=True).stdout.strip()
+    assert new[-1] == budget == "800"
 
 
 def test_flag_lists():
