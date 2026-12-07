@@ -167,10 +167,10 @@ firedrake, h5py, ROL`: `IMPORT_FAILED`, exit 4).
 | file | purpose |
 |---|---|
 | `part5_env.sh` | The node guard, `ideas_env.sh`, `part5_flags.sh` and the import check. |
-| `part5_flags.sh` | The flags of the part-5 arms (`part5_args <arm>`), `PART5_RUNS`, `PART5_CAUSES`, `PART5_REPLAYS`, `PART5_LATER`. G-CL-T needs `BETA_JSON`, R-D1 `DEFLATE_NPZ`. |
+| `part5_flags.sh` | The flags of the part-5 arms (`part5_args <arm>`), the replay budget per arm (`replay_budget`), `PART5_RUNS`, `PART5_CAUSES`, `PART5_REPLAYS`, `PART5_LATER`. G-CL-T needs `BETA_JSON`, R-D1 `DEFLATE_NPZ`. |
 | `two_stage_V-RG.json`, `two_stage_V-GG.json`, `two_stage_H-TU.json` | The SPEC files of `inverse.py --two-stage`; `part5_rule.spec_file` equals them by test. |
-| `gates_part5_tiny.pbs` | Gate job 1, tiny state: G0a, G0d, L1, T1, Q1, Q2, A3, V1, V2, D1, D2, P2, P3, R0. 3 h. |
-| `gates_part5.pbs` | Gate job 2, 64 cells: G0b, G0c, G0e, R1, L2, V3, P1. 8 h. |
+| `gates_part5_tiny.pbs` | Gate job 1, tiny state: G0a, G0d, L1, T1, Q1, Q2, A3, V1, V2, D1, D2, P2, P3, R0, PC. 4 h. |
+| `gates_part5.pbs` | Gate job 2, 64 cells: G0b, G0c, G0e, R1, L2, V3, P1. 14 h (about 9.6 h measured). |
 | `inverse_part5.pbs` | One run or replay with the arguments of `<run directory>/args`. 24 h. |
 | `spectrum_part5.pbs` | One spectrum job of item B4b with the model (`SURFACE`, `ALPHA_U`). 5 h. |
 | `probe.pbs` | One probe (`spectrum.py probe`); with `DEFLATE_FROM` it writes `deflate.npz` first (the R-D1 pre-check). 3 h. |
@@ -180,5 +180,6 @@ Procedure: gate job 1, then gate job 2 (`submit_part5.sh <code> gates-tiny`, the
 `gates`), `GATES-5.md`; then `replays`, `probe`, `spectrum`, `causes`; `precheck` after
 S-T-L0, then `later R-D1` when the quotient is at least 0.1 (else Sia decides,
 `R_D1_DECIDED=1`); `runs` after the coordinator wrote `part5/PART2_RECORDS_PASS`. On
-reunion: `check_replay.py` on each replay (merged records), `check_part5.py records`, then
+reunion: `check_replay.py` on each replay (merged records), `check_part5.py records` (with
+`--reference` N-L50, G-L50, R-I, G-I and R-TU for the identity checks), then
 `cause_analysis.py`, `spectrum_rule.py probe` and `part5_rule.py <item>`.
