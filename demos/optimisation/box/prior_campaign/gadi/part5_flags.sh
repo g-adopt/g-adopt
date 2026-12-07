@@ -35,11 +35,12 @@ PART5_LATER=(R-D1 G-L10)
 
 replay_budget() {
     # $1: a replay arm. The work budget of the replays of item P, in one place. 800 is the
-    # budget of the old runs (DECISIONS item 38). Sia decides whether the TAO replays run
-    # to 850 (REVIEW-IMPL-5, answer 1): that is the second line alone.
+    # budget of the old runs (DECISIONS item 38). The TAO replays run to 850 (DECISIONS
+    # item 40), so a slightly higher in-run product price cannot end them one row before
+    # the old record; check_replay.py accepts at most one row more than the old record.
     case $1 in
     P-R-L2|P-R-I)          echo 800 ;;
-    P-N-L10|P-G-L22|P-G-TU) echo 800 ;;
+    P-N-L10|P-G-L22|P-G-TU) echo 850 ;;
     *) echo "replay_budget: unknown replay $1" >&2; return 1 ;;
     esac
 }

@@ -167,7 +167,8 @@ def test_replay_flags_are_the_old_flags(replay, script, arm):
     assert new[-2] == "--work-budget"
     budget = subprocess.run(["bash", "-c", f"source {FLAGS} && replay_budget {replay}"],
                             capture_output=True, text=True, check=True).stdout.strip()
-    assert new[-1] == budget == "800"
+    # ROL replays keep the old budget; TAO replays run to 850 (DECISIONS item 40)
+    assert new[-1] == budget == ("800" if replay in ("P-R-L2", "P-R-I") else "850")
 
 
 def test_flag_lists():
@@ -852,7 +853,9 @@ def test_gadi_scripts_parse(script):
 def test_part5_jobs_use_au88_12gb_and_the_guards(script):
     text = (HERE / "gadi" / script).read_text()
     assert "#PBS -P au88" in text and "mem=12GB" in text
-    assert "part5_env.sh" in text and "jobfs" not in text
+    # the environment puts the pyop3, TSFC, XDG and pycache directories on PBS_JOBFS, so
+    # every job needs jobfs (gate 186180924 died at the 100 MB default)
+    assert "part5_env.sh" in text and "jobfs=16GB" in text
     env = (HERE / "gadi" / "part5_env.sh").read_text()
     assert 'gadi-cpu-clx-1114' in env and "exit 3" in env and "exit 4" in env
     assert env.index("NODE_GUARD") < env.index("ideas_env.sh")
