@@ -341,6 +341,31 @@ def test_part_1_beta_json_gives_upper_estimates_at_beta_1():
     assert out["bias"]["G-Bc"]["source"] == "predicted"
 
 
+def test_real_part_2_pairs():
+    """The real part-2 records (copies on reunion). G-CL against G-C is "no gain shown"
+    forward and "undecided" in reverse (REVIEW-RESULT-2 finding 2), so it is no tie;
+    the three pairs of the term in J stay ties."""
+    part2 = Path(os.path.expanduser("~/runs/next-ideas/part2"))
+    beta_path = Path(os.path.expanduser("~/runs/next-ideas/part1/beta.json"))
+    if not (part2 / "G-CL" / "record.json").exists() or not beta_path.exists():
+        pytest.skip(f"{part2} or {beta_path} absent")
+    records = {n: json.loads((part2 / n / "record.json").read_text())
+               for n in ir.PARTS[2]["new"]}
+    records.update({n: real(n) for n in ir.PARTS[2]["reused"]})
+    out = ir.apply(2, records, E_FLOOR, json.loads(beta_path.read_text()))
+    assert all(out["valid"].values())
+    pair = out["pairs"][("G-CL", "G-C")]
+    assert pair["classes"][400.0] == pair["classes"][800.0] == "no gain shown"
+    assert pair["reverse_classes"][400.0] == "undecided"
+    assert pair["reverse_verdict"] == "undecided"
+    assert pair["verdict"] == "no gain shown; reverse verdict undecided"
+    for first, second in (("R-B", "R-A22"), ("N-B", "N-L22-R"), ("G-B", "G-L22")):
+        assert out["pairs"][(first, second)]["verdict"] == "no difference shown"
+        assert out["pairs"][(first, second)]["reverse_verdict"] == "no gain shown"
+    text = ir.report(out)
+    assert "G-CL against G-C: no gain shown; reverse verdict undecided" in text
+
+
 # ---- DECISIONS item 34: the true-mean continuations and the lateral error ----
 
 def test_prior_mean_per_arm():

@@ -244,6 +244,57 @@ def test_faster_and_no_gain():
     assert out["pairs"][("N-L22", "N-L0")]["verdict"] == "absent"
 
 
+def classes_of(c400, c800, v400, v800):
+    c = {200.0: "no gain shown", 400.0: c400, 800.0: c800}
+    v = {200.0: "no gain shown", 400.0: v400, 800.0: v800}
+    return {"classes": c, "reverse_classes": v, "verdict": rule.verdict(c400, c800, v400, v800)}
+
+
+@pytest.mark.parametrize("c400, c800, v400, v800, expected", [
+    ("no gain shown", "no gain shown", "no gain shown", "no gain shown",
+     "no difference shown"),
+    # REVIEW-RESULT-2 finding 2: the forward verdict alone does not make a tie.
+    ("no gain shown", "no gain shown", "undecided", "no gain shown",
+     "no gain shown; reverse verdict undecided"),
+    ("no gain shown", "no gain shown", "undecided", "undecided",
+     "no gain shown; reverse verdict undecided"),
+    ("no gain shown", NE, NE, NE, "no gain shown; reverse verdict not evaluable"),
+    ("works", "works", "no gain shown", "no gain shown", "faster"),
+    ("undecided", "no gain shown", "no gain shown", "no gain shown", "undecided"),
+    ("no gain shown", "no gain shown", "works", "no gain shown", "worse"),
+])
+def test_pair_label(c400, c800, v400, v800, expected):
+    assert rule.pair_label(classes_of(c400, c800, v400, v800)) == expected
+
+
+def one_sided_records():
+    """N-L10 and N-L0 on one curve, except that N-L0 is 1.7 times lower at 400."""
+    first = [v * 1.05 for v in ROL_CURVE]
+    second = list(first)
+    second[3] /= 1.7
+    return {"R-L2": make("R-L2", curve(ROL_CURVE)), "N-L10": make("N-L10", curve(first)),
+            "N-L0": make("N-L0", curve(second))}
+
+
+def test_reverse_verdict_is_the_judge_with_the_pair_swapped():
+    runs = runs_of(one_sided_records())
+    for a, b in (("N-L10", "N-L0"), ("N-L0", "N-L10"), ("N-L10", "R-L2"), ("R-L2", "N-L0")):
+        assert (rule.reverse_verdict(rule.judge(runs[a], runs[b], 1e-4))
+                == rule.judge(runs[b], runs[a], 1e-4)["verdict"])
+
+
+def test_one_sided_no_gain_is_not_a_tie():
+    out = rule.apply(one_sided_records(), 1e-4)
+    pair = out["pairs"][("N-L10", "N-L0")]
+    assert pair["classes"][400.0] == pair["classes"][800.0] == "no gain shown"
+    assert pair["reverse_classes"][400.0] == "undecided"
+    assert pair["reverse_verdict"] == "undecided"
+    assert pair["verdict"] == "no gain shown; reverse verdict undecided"
+    text = "\n".join(rule.report(out))
+    assert "N-L10 against N-L0: no gain shown; reverse verdict undecided" in text
+    assert "no difference shown" not in text
+
+
 # ---------------------------------------------------------------------------------
 # The ranking
 # ---------------------------------------------------------------------------------

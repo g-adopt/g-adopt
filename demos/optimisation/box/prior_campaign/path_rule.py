@@ -39,7 +39,7 @@ reverse classes (V) into one verdict, in this order:
     worse                      V800 works, or V400 works and C800 is no gain shown
                                or not evaluable
     undecided                  C400 or C800 undecided
-    no gain shown              all others ("no difference shown" for a pair)
+    no gain shown              all others
 
 The class at 200 is printed beside the verdict; a Gauss-Newton arm has few rows, so
 its value at 200 is not read (review finding 4). Test 1 is also run against
@@ -51,7 +51,8 @@ each L against L = 0 in the Q and N families and G-L50 against G-L22; N against 
 and G against Q and N at equal L; the radius pair N-L22-R against N-L22 and G-L22
 against N-L22-R; the Krylov cap pair N-L22-K20 against N-L22; the sigma pair
 Q-L22-S against Q-L22. A pair with no class above "no gain shown" in either
-direction is "no difference shown".
+direction is "no difference shown" (``pair_label``). A pair whose forward verdict is
+"no gain shown" and whose reverse verdict (second against first) is not prints both.
 
 Test 2, the ranking of all valid runs by the work ``W_hi`` to reach each level of
 the E ladder (0.10 to 0.0075), counted only up to work 800. A ladder level is valid
@@ -358,6 +359,27 @@ def judge(challenger, reference, e_floor, key="control_error"):
             "verdict": verdict(c[400.0], c[800.0], v[400.0], v[800.0])}
 
 
+def reverse_verdict(result):
+    """The verdict of ``judge`` with challenger and reference swapped, from its classes."""
+    c, v = result["classes"], result["reverse_classes"]
+    return verdict(v[400.0], v[800.0], c[400.0], c[800.0])
+
+
+def pair_label(result):
+    """The printed verdict of a pair from the result of ``judge``.
+
+    "no difference shown" only when both directions give "no gain shown". When only
+    the forward direction gives it, the forward and the reverse verdict.
+    """
+    text = result["verdict"]
+    if text != "no gain shown":
+        return text
+    reverse = reverse_verdict(result)
+    if reverse == "no gain shown":
+        return "no difference shown"
+    return f"no gain shown; reverse verdict {reverse}"
+
+
 def rol_spread(runs):
     """E of the two ROL runs at 400 and 800 and whether they differ by more than 1.5.
 
@@ -580,12 +602,11 @@ def apply(records, e_floor, sigma_rule=None, checks=None, dry_run=False):
             out["pairs"][(first, second)] = {"kind": kind, "verdict": "absent"}
             continue
         result = judge(runs[first], runs[second], e_floor)
-        text = result["verdict"]
+        text = pair_label(result)
         if first not in valid or second not in valid:
             text = "no verdict: a record is not valid"
-        elif text == "no gain shown":
-            text = "no difference shown"
         out["pairs"][(first, second)] = {"kind": kind, "verdict": text,
+                                         "reverse_verdict": reverse_verdict(result),
                                          "classes": result["classes"],
                                          "reverse_classes": result["reverse_classes"]}
     rank = ranking({n: runs[n] for n in records if n in valid}, e_floor)

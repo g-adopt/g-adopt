@@ -22,7 +22,8 @@ more; the reading with prices pooled over all records follows, and a verdict tha
 differs is printed as "price-dependent".
 
 Test 1 and the pairs use ``path_rule.judge`` (the two ways to win, the reverse test, the
-floor guard and the verdict table of the path study). The class at 200 of an arm of
+floor guard and the verdict table of the path study); a pair prints
+``path_rule.pair_label``. The class at 200 of an arm of
 family G (Gauss-Newton, the anisotropic arms and the continuation arms on
 Gauss-Newton) is printed but not read, as in the path study: a Gauss-Newton run has
 few rows. The ranking is ``path_rule.ranking``.
@@ -509,12 +510,12 @@ def judge_pairs(part, runs, valid, e_floor):
             out[(first, second)] = {"kind": kind, "verdict": "absent"}
             continue
         result = pr.judge(runs[first], runs[second], e_floor)
-        text = result["verdict"]
+        text = pr.pair_label(result)
         if first not in valid or second not in valid:
             text = "no verdict: a record is not valid"
-        elif text == "no gain shown":
-            text = "no difference shown"
-        out[(first, second)] = {"kind": kind, "verdict": text, "classes": result["classes"],
+        out[(first, second)] = {"kind": kind, "verdict": text,
+                                "reverse_verdict": pr.reverse_verdict(result),
+                                "classes": result["classes"],
                                 "reverse_classes": result["reverse_classes"]}
     return out
 
