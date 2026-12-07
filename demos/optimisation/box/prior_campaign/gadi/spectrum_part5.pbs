@@ -11,7 +11,7 @@
 # 5 h is the limit.
 #PBS -P au88
 #PBS -q normal
-#PBS -l ncpus=1,mem=12GB,walltime=05:00:00
+#PBS -l ncpus=1,mem=12GB,walltime=05:00:00,jobfs=16GB
 #PBS -l storage=gdata/nm03+scratch/nm03+scratch/q97+gdata/fp50
 #PBS -l wd
 #PBS -j oe
