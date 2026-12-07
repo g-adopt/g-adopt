@@ -114,7 +114,7 @@ for arm in R-AL N-AL G-AL; do
     final=0.1
     [ "$arm" = R-AL ] && final=0
     run_arm "tiny/$arm" "l1-$arm" --checkpoint "$TINY" "${ARGS[@]}" "${TINYOPT[@]}" \
-        --work-budget 60 --length-schedule "0.5:10,$L22:25,$final"
+        --work-budget 200 --length-schedule "0.5:10,$L22:25,$final"
     part "l1-$arm-check" python3 "$JOBS/check_part5.py" length "tiny/$arm/record.json"
 done
 part l1-records python3 "$JOBS/check_part5.py" records tiny --tiny --arms R-AL N-AL G-AL \
