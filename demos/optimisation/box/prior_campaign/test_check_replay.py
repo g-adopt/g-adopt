@@ -49,8 +49,9 @@ def test_identical_replay_passes_and_merges(name, tmp_path):
     path = tmp_path / "replay.json"
     path.write_text(json.dumps(new))
     out = cr.merged(old, new, path, "186000000")
-    assert out["lateral_source"] == {"job": "186000000", "file": str(path),
-                                     "md5": cr.file_md5(path)}
+    assert {k: out["lateral_source"][k] for k in ("job", "file", "md5")} == \
+        {"job": "186000000", "file": str(path), "md5": cr.file_md5(path)}
+    assert out["lateral_source"]["lateral_rows"] == len(old["iterations"])
     assert [r[cr.LATERAL] for r in out["iterations"]] == \
         [r[cr.LATERAL] for r in new["iterations"]]
     # the verdict fields stay those of the old record
@@ -88,15 +89,50 @@ def test_another_stop_reason_of_a_solve_fails():
     assert any("Krylov" in line for line in cr.differences(old, new))
 
 
-@pytest.mark.parametrize("change", ["more", "fewer"])
-def test_more_or_fewer_rows_fail(change):
-    old = real("R-I")
-    new = replay_of(old)
-    if change == "more":
-        new["iterations"].append(dict(new["iterations"][-1], iteration=10_000))
-    else:
-        new["iterations"].pop()
-    assert any("iteration rows" in line for line in cr.differences(old, new))
+def shorter(record, rows=1):
+    """The record cut by ``rows`` iteration rows at the end, with their gradient rows."""
+    out = copy.deepcopy(record)
+    out["iterations"] = out["iterations"][:-rows]
+    last = out["iterations"][-1]["adjoint"]
+    out["gradients"] = [g for g in out["gradients"] if g["adjoint"] <= last]
+    return out
+
+
+@pytest.mark.parametrize("name", ["G-L22", "R-I"])
+def test_one_row_short_or_long_at_the_budget_is_accepted(name, tmp_path):
+    # REVIEW-IMPL-5, answer 1: both stopped on the budget, one row more or fewer at the end.
+    old = real(name)
+    assert old["stop_reason"].startswith("work budget of")
+    short = replay_of(shorter(old))
+    assert cr.differences(old, short) == []
+    path = tmp_path / "replay.json"
+    path.write_text(json.dumps(short))
+    out = cr.merged(old, short, path, "1")
+    assert out["iterations"][-1][cr.LATERAL] is None
+    assert out["lateral_source"]["lateral_rows"] == len(old["iterations"]) - 1
+    assert out["lateral_source"]["replay_rows"] == len(old["iterations"]) - 1
+    long_old = shorter(old)
+    assert cr.differences(long_old, replay_of(old)) == []
+
+
+def test_two_rows_short_fail():
+    old = real("G-L22")
+    assert any("iteration rows" in line
+               for line in cr.differences(old, replay_of(shorter(old, 2))))
+
+
+def test_one_row_short_without_the_budget_stop_fails():
+    old = real("G-L22")
+    new = replay_of(shorter(old))
+    new["stop_reason"] = "TAO converged reason -6"
+    assert any("not both stopped on the budget" in line for line in cr.differences(old, new))
+
+
+def test_one_row_short_with_a_changed_common_row_fails():
+    old = real("G-L22")
+    new = replay_of(shorter(old))
+    new["iterations"][-1]["J"] = math.nextafter(new["iterations"][-1]["J"], 1.0)
+    assert any("J" in line for line in cr.differences(old, new))
 
 
 def test_a_count_differs():

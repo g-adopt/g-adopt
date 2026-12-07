@@ -10,13 +10,19 @@ holds no second outcome (REVIEW-5, revision 2, Q2; DECISIONS item 39): every ite
 row and every gradient row equals the old record bitwise in E (``control_error``), J and
 the counts (``forward``, ``adjoint``, ``hessian``, ``gn_hessian``, and the iteration
 number), and every Krylov solve of every iteration row has the same iteration count and
-stop reason, and the replay holds the same numbers of rows. Times, ``work``,
+stop reason, and the replay holds the same numbers of rows. One exception
+(REVIEW-IMPL-5, answer 1): when both records stopped on the work budget, the replay may
+hold one iteration row more or fewer at the end, because the budget test prices the
+products with each run's own measured times; it stops a run and cannot change a row
+before the stop. Every iteration and gradient row that both hold must then still be
+bitwise equal. Times, ``work``,
 ``peak_rss_kb``, the provenance and the fields that only the new code writes are not
 compared.
 
 With no difference the script writes the merged record: the old record with
 ``control_error_lateral`` of the replay copied into every iteration and gradient row, and
-``lateral_source`` naming the replay job, the replay file and its md5. Verdicts keep the
+``lateral_source`` naming the replay job, the replay file, its md5 and the number of
+iteration rows with a lateral value (``lateral_rows``). Verdicts keep the
 old record's work and prices; the replay supplies the lateral column only. On any
 difference it prints every one, writes no merged record and exits 1.
 
@@ -66,9 +72,12 @@ def differences(old, replay, rows=None):
     """
     out = []
     a, b = old.get("iterations") or [], replay.get("iterations") or []
+    end_allowed = False
     if rows is None:
-        if len(a) != len(b):
-            out.append(f"iteration rows: {len(a)} in the old record, {len(b)} in the replay")
+        end_allowed = budget_end(old, replay)
+        if len(a) != len(b) and not (end_allowed and abs(len(a) - len(b)) == 1):
+            out.append(f"iteration rows: {len(a)} in the old record, {len(b)} in the replay"
+                       + ("" if end_allowed else " (and not both stopped on the budget)"))
     else:
         if len(a) < rows or len(b) < rows:
             out.append(f"fewer than {rows} iteration rows ({len(a)} and {len(b)})")
@@ -85,7 +94,7 @@ def differences(old, replay, rows=None):
         last = min(a[-1]["adjoint"], b[-1]["adjoint"]) if a and b else 0
         ga = [g for g in ga if g["adjoint"] <= last]
         gb = [g for g in gb if g["adjoint"] <= last]
-    if len(ga) != len(gb):
+    if len(ga) != len(gb) and not (end_allowed and len(a) != len(b)):
         out.append(f"gradient rows: {len(ga)} in the old record, {len(gb)} in the replay")
     for i, (ra, rb) in enumerate(zip(ga, gb)):
         for key in GRADIENT_KEYS:
@@ -94,14 +103,26 @@ def differences(old, replay, rows=None):
     return out
 
 
+def budget_end(old, replay):
+    """Whether both records stopped on the work budget."""
+    return all((r.get("stop_reason") or "").startswith("work budget of")
+               for r in (old, replay))
+
+
 def merged(old, replay, replay_path, job):
-    """The old record with the lateral column of the replay and ``lateral_source``."""
+    """The old record with the lateral column of the replay and ``lateral_source``; an old
+    row that the replay does not hold gets None."""
     out = copy.deepcopy(old)
     for table in ("iterations", "gradients"):
-        for row, source in zip(out.get(table) or [], replay.get(table) or []):
-            row[LATERAL] = source.get(LATERAL)
+        sources = replay.get(table) or []
+        for k, row in enumerate(out.get(table) or []):
+            row[LATERAL] = sources[k].get(LATERAL) if k < len(sources) else None
+    rows = out.get("iterations") or []
     out["lateral_source"] = {"job": job, "file": str(replay_path),
-                             "md5": file_md5(replay_path)}
+                             "md5": file_md5(replay_path),
+                             "lateral_rows": sum(1 for r in rows if r[LATERAL] is not None),
+                             "old_rows": len(rows),
+                             "replay_rows": len(replay.get("iterations") or [])}
     return out
 
 
