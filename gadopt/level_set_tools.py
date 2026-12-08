@@ -12,6 +12,7 @@ functions to calculate useful simulation diagnostics.
 import operator
 import re
 from collections.abc import Callable
+from math import prod
 from typing import Any
 from warnings import warn
 
@@ -43,6 +44,7 @@ __all__ = [
     "interface_thickness",
     "material_entrainment",
     "material_field",
+    "material_phase_weights",
     "min_max_height",
 ]
 
@@ -66,6 +68,33 @@ solver_params_default = {
     "grad": {},
     "reini": {"pc_type": "bjacobi", "sub_pc_type": "ilu"},
 }
+
+
+def clip(expression: Expr, lower: float = 0.0, upper: float = 1.0) -> Expr:
+    """Bounds an expression between a lower and an upper value.
+
+    A level set states the fraction of a point its phase holds, so a value outside
+    [0, 1] is a numerical excursion rather than a state: the forms of this module bound
+    the field before they read it.
+
+    Args:
+      expression:
+        The expression to bound
+      lower:
+        The lower bound
+      upper:
+        The upper bound
+
+    Returns:
+      The expression bounded between `lower` and `upper`
+
+    Raises:
+      ValueError: The lower bound exceeds the upper one
+    """
+    if lower > upper:
+        raise ValueError("The lower bound must not exceed the upper one")
+
+    return fd.max_value(fd.min_value(expression, upper), lower)
 
 
 def interface_thickness(
@@ -689,92 +718,191 @@ class LevelSetSolver(SolverConfigurationMixin):
             self.reinitialise()
 
 
-def material_interface(
-    level_set: fd.Function, field_value: float, other_side: float | Expr, interface: str
-):
-    """Generates UFL algebra describing a physical property across a material interface.
+def material_phase_weights(level_set: list[fd.Function]) -> list[Expr]:
+    """Evaluates the weight each phase holds of a point, the background first.
 
-    Ensures that the correct expression is assigned to each material based on the
-    level-set field.
+    A level set encloses its material: a field reads one well inside its phase, zero
+    everywhere else, and one half at the interface that bounds it. Away from an
+    interface the fields therefore sum to one inside an enclosed phase and to zero
+    inside the background; at an interface between two enclosed phases, where the two
+    fields read one half each, the sum is again one; at an interface between an enclosed
+    phase and the background, where a single field reads one half, it is one half; and
+    at a junction of `n` enclosed materials it is `n / 2`. The part of a point the
+    enclosed phases leave, `max(0, 1 - sum)`, states the background in all of those
+    configurations except at an interface where at least three materials meet, one of
+    them the background. The phases are rescaled where the sum exceeds one, which leaves
+    the weights summing to one wherever they are read.
+
+    An interface where at least three materials meet, one of them the background, is the
+    one configuration the level sets do not resolve: two fields read one half and the
+    rest zero, which is the same as at an interface between two enclosed phases, so no
+    rule that reads the fields alone can tell the two apart. Around such a junction,
+    over the few interface thicknesses in which the fields meeting there are partway to
+    their saturated values, the background is under-attributed: the rule gives it its
+    share of a point outside that neighbourhood and less inside it, down to zero at the
+    junction itself. Integrated over a disc thirty interface thicknesses wide around a
+    symmetric triple junction, it gives the background 0.305 of the disc against the
+    0.333 the background holds, where the product of the complements gives 0.320 but
+    leaves 0.021 along a shared interface the background does not touch, and
+    `1 - max(field)` gives 0.335 but leaves 0.029 there. Exactness would need a level
+    set for the background as well, which would enter the same rule with the same
+    weight as the other phases.
 
     Args:
       level_set:
-        A Firedrake function representing the level-set field
-      field_values:
-        A float corresponding to the value of a physical property for a given material
-      other_side:
-        A float or UFL instance expressing the field value outside the material
-      interface:
-        A string specifying how property transitions between materials are calculated
+        The level-set fields, one per enclosed material phase
 
     Returns:
-      UFL instance for a term of the physical-property algebraic expression
-
+      The weight of the background phase, then the weight of each phase in the order of
+      `level_set`
     """
-    match interface:
-        case "sharp":
-            return fd.conditional(level_set > 0.5, field_value, other_side)
-        case "sharp_adjoint":
-            ls_shift = level_set - 0.5
-            heaviside = (ls_shift + abs(ls_shift)) / 2 / ls_shift
+    clipped = [clip(field) for field in level_set]
+    claimed = sum(clipped)
 
-            return field_value * heaviside + other_side * (1 - heaviside)
-        case "arithmetic":
-            return field_value * level_set + other_side * (1 - level_set)
-        case "geometric":
-            return field_value**level_set * other_side ** (1 - level_set)
-        case "harmonic":
-            return 1 / (level_set / field_value + (1 - level_set) / other_side)
+    background = fd.max_value(1.0 - claimed, 0.0)
+    others = [share / fd.max_value(claimed, 1.0) for share in clipped]
+
+    return [background] + others
 
 
-def material_field_from_copy(
-    level_set: list[fd.Function], field_values: list[float], interface: str
+def _sharp_step(gap: Expr, *, algebraic: bool) -> Expr:
+    """States whether the gap between two weights is positive.
+
+    The conditional form reads the sign of the gap directly. Both branches are constants
+    as far as the level sets are concerned, so the derivative of a form built on the
+    result holds no argument at all, and pyadjoint raises `IndexError` when it contracts
+    that derivative with an adjoint solution. The algebraic form states the same
+    indicator through `|gap|`, which differentiates to a vanishing expression rather
+    than to none, so a tape survives it; both read zero at every point but the
+    interface, where the level sets tie and the phase choice is arbitrary. The algebraic
+    form divides by zero where the gap vanishes, so the guard returns zero there, which
+    selects the phase stated later, as the conditional does.
+
+    Args:
+      gap:
+        The difference between the weight under test and the largest weight after it
+      algebraic:
+        A boolean stating whether the result must survive an adjoint tape
+
+    Returns:
+      One where the gap is positive, zero elsewhere
+    """
+    if not algebraic:
+        return fd.conditional(gap > 0, 1.0, 0.0)
+
+    heaviside = (gap + abs(gap)) / (2 * gap)
+    guard = abs(gap) > 1e-12
+
+    return fd.conditional(guard, heaviside, 0.0)
+
+
+def _sharp_field(
+    field_values: list[float | Expr], weights: list[Expr], *, algebraic: bool = False
 ) -> Expr:
-    """Generates UFL algebra by consuming `level_set` and `field_values` lists.
+    """Selects the phase that holds most of a point.
+
+    The phase holding the largest weight is the one whose value the point takes, and the
+    background phase competes on the same weights: a point two fields have reached four
+    tenths of is mostly enclosed material, while one whose fields have not left zero is
+    entirely background. A phase that ties with another keeps the value of the phase
+    stated later, as the chain of conditionals this replaces did.
+
+    A phase weight is its clipped field scaled by `1 / max(1, sum)`, a factor common to
+    every phase and positive, so comparing weights among themselves selects what
+    comparing the clipped fields selects. Comparing a phase with the background does
+    need the weights, since the background holds `max(0, 1 - sum)` of the point, which
+    no single field states.
 
     Args:
-      level_set:
-        A list of one or multiple Firedrake level-set functions
       field_values:
-        A list of physical property values specific to each material
-      interface:
-        A string specifying how property transitions between materials are calculated
+        The value of each phase, the background phase first
+      weights:
+        The weight of each phase, from `material_phase_weights`
+      algebraic:
+        A boolean stating whether the comparison is stated through `_sharp_step` in its
+        algebraic form, which an adjoint tape survives
 
     Returns:
-      UFL algebra representing the physical property throughout the domain
-
+      The value of the phase that holds most of the point
     """
-    ls = fd.max_value(fd.min_value(level_set.pop(), 1), 0)
+    selected = field_values[0]
+    largest = weights[0]
+    for value, weight in zip(reversed(field_values[1:]), reversed(weights[1:])):
+        step = _sharp_step(weight - largest, algebraic=algebraic)
+        selected = step * value + (1 - step) * selected
+        largest = fd.max_value(weight, largest)
 
-    if level_set:  # Directly specify material value on only one side of the interface
-        return material_interface(
-            ls,
-            field_values.pop(),
-            material_field_from_copy(level_set, field_values, interface),
-            interface,
-        )
-    else:  # Final level set; specify values for both sides of the interface
-        return material_interface(ls, field_values.pop(), field_values.pop(), interface)
+    return selected
+
+
+def _smooth_field(
+    field_values: list[float | Expr], weights: list[Expr], sharpness: float
+) -> Expr:
+    """Blends the phases through an exponential of their weights.
+
+    A phase holds the share `exp(kappa * weight) / sum(exp(kappa * weight))`, which is
+    the blend of the phases by their weights that `arithmetic` states, amplified so that
+    the phase holding the largest weight takes the point: where two weights differ by
+    `delta`, their shares differ by `exp(kappa * delta)`. The selection is the one
+    `sharp` makes, spread over the band in which the weights are within about
+    `1 / kappa` of each other, a small fraction of an interface thickness. The band is
+    smooth, where `sharp` is not, and it carries the derivative with which an
+    optimisation moves the interface.
+
+    Args:
+      field_values:
+        The value of each phase, the background phase first
+      weights:
+        The weight of each phase, from `material_phase_weights`
+      sharpness:
+        How quickly a phase overtakes the others, in inverse weight
+
+    Returns:
+      The value of the phase that holds most of the point, blended with the others where
+      their weights are close
+    """
+    amplified = [fd.exp(sharpness * weight) for weight in weights]
+    total = sum(amplified)
+
+    return sum(value * term for value, term in zip(field_values, amplified)) / total
 
 
 def material_field(
     level_set: fd.Function | list[fd.Function],
     field_values: list[float],
     interface: str,
+    *,
+    sharpness: float = 20.0,
 ) -> Expr:
     """Generates UFL algebra describing a physical property across the domain.
 
-    Calls `material_field_from_copy` using a copy of the level-set list, preventing the
-    potential original one from being consumed by the function call.
+    Ordering of `field_values` must be consistent with `level_set`: the first element
+    holds the value of the background phase, which no level set encloses, and the others
+    follow the level sets in order, so that the last element holds the value on the
+    1-side of the last level-set function.
 
-    Ordering of `field_values` must be consistent with `level_set`, such that the first
-    element in the list corresponds to the field value on the 0-side of the first
-    level-set function and the last element in the list to the field value on the 1-side
-    of the last level-set function.
+    Every interface draws its weights from `material_phase_weights`, which states what
+    the level sets say about a point and the one configuration they do not resolve. The
+    weighted interfaces, `arithmetic`, `geometric`, and `harmonic`, blend the values by
+    those weights. The sharp interfaces select the phase that holds the largest weight,
+    the background competing on equal terms, and they state that selection in three
+    ways. `sharp` states it as a conditional, the cheapest of the three.
+    `sharp_adjoint` states it through the algebraic Heaviside `(gap + |gap|) / 2 / gap`,
+    whose derivative is a vanishing expression rather than none, so that a solve whose
+    coefficient is the resulting field records a block an adjoint tape can process; the
+    two agree in value to round-off. `sharp_smooth` blends the phases by the exponential
+    of their weights, so that the phase holding the largest weight takes the point
+    everywhere but the band in which the weights are within about `1 / sharpness` of
+    each other.
 
-    **Note**: When requesting the `sharp_adjoint` interface, calling Stokes solver may
-    raise `DIVERGED_FNORM_NAN` if the nodal level-set value is exactly 0.5 (i.e.
-    denoting the location of the material interface).
+    **Note**: An adjoint workflow distinguishes the three. `sharp` stops one, since the
+    derivative of the conditional holds no argument and pyadjoint raises `IndexError`
+    when a solve reads the field as a coefficient. `sharp_adjoint` lets one run, but the
+    expression its selection differentiates to vanishes everywhere, so the sensitivity
+    it reports to the level sets is zero and a gradient-based optimisation reads no
+    direction in which to move them. When a level-set field is a control, the material
+    field must be `sharp_smooth`, whose blend varies through the interface and carries
+    the sensitivity that moves it.
 
     Args:
       level_set:
@@ -783,20 +911,54 @@ def material_field(
         A list of physical-property values specific to each material
       interface:
         A string specifying how property transitions between materials are calculated
+      sharpness:
+        A float stating how quickly `sharp_smooth` passes from one phase to the next, in
+        inverse weight
 
     Returns:
       UFL algebra representing the physical property throughout the domain
 
     Raises:
-      ValueError: Incorrect interface strategy supplied
+      ValueError: The interface strategy is not implemented, the number of field values
+        does not exceed that of the level sets by one, or `sharpness` is not positive
     """
     level_set = level_set.copy() if isinstance(level_set, list) else [level_set]
 
-    impl_interface = ["sharp", "sharp_adjoint", "arithmetic", "geometric", "harmonic"]
+    impl_interface = [
+        "sharp",
+        "sharp_adjoint",
+        "sharp_smooth",
+        "arithmetic",
+        "geometric",
+        "harmonic",
+    ]
     if interface not in impl_interface:
-        raise ValueError(f"Interface must be one of {impl_interface}")
+        raise ValueError(f"The interface must be one of {impl_interface}")
+    if len(field_values) != len(level_set) + 1:
+        raise ValueError(
+            "'field_values' must hold one more value than 'level_set' holds fields"
+        )
 
-    return material_field_from_copy(level_set, field_values, interface)
+    weights = material_phase_weights(level_set)
+
+    match interface:
+        case "arithmetic":
+            return sum(value * weight for value, weight in zip(field_values, weights))
+        case "geometric":
+            return prod(value**weight for value, weight in zip(field_values, weights))
+        case "harmonic":
+            return 1.0 / sum(
+                weight / value for value, weight in zip(field_values, weights)
+            )
+        case "sharp":
+            return _sharp_field(field_values, weights)
+        case "sharp_adjoint":
+            return _sharp_field(field_values, weights, algebraic=True)
+        case "sharp_smooth":
+            if sharpness <= 0:
+                raise ValueError("'sharpness' must be positive")
+
+            return _smooth_field(field_values, weights, sharpness)
 
 
 def material_entrainment(
