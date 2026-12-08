@@ -6,10 +6,10 @@ required by Firedrake solvers.
 
 """
 
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import KW_ONLY, InitVar, dataclass, field
 from numbers import Number
-from typing import Any, Callable
+from typing import Any
 from warnings import warn
 
 import firedrake as fd
