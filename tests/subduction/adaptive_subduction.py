@@ -150,6 +150,7 @@ class AdaptiveSubduction(AdaptiveSimulation):
         # Function spaces
         V = VectorFunctionSpace(self.mesh, "CG", 2)
         W = FunctionSpace(self.mesh, "CG", 1)
+        W_DG0 = FunctionSpace(self.mesh, "DG", 0)
         if prms.free_surface:
             Z = MixedFunctionSpace([V, W, W])
         else:
@@ -194,7 +195,8 @@ class AdaptiveSubduction(AdaptiveSimulation):
             u, self.T, self.psi, formulation=formulation
         )
         for field_name, expr in rheol_expr.items():
-            field = Function(W, name=field_name)
+            space = W_DG0 if field_name in prms.discrete_fields else W
+            field = Function(space, name=field_name)
             self.add_field(field_name, field, expr, prms.scales[field_name])
 
         radiogenic_heating_name = "Radiogenic heating"

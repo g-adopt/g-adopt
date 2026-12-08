@@ -356,6 +356,15 @@ def_mech_tags = {
     "maximum": 5,
 }
 
+# Fields whose values are categories rather than quantities. Interpolated into a
+# continuous space, two neighbouring tags average at the vertex they share and read as a
+# third, which names a mechanism that governs neither cell, and interpolated from a
+# discontinuous space of degree one into the higher-degree space the output states them
+# in, a tag runs outside the range of the tags beside it. Each of these takes the
+# discontinuous space of degree zero instead, where a cell holds its own tag alone and
+# that tag is the one the output states
+discrete_fields = ("Deformation mechanism",)
+
 # Adaptivity
 initial_adapt_loops = 3
 adapt_calls = 3
