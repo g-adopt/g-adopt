@@ -352,7 +352,7 @@ class AdaptiveSubduction(AdaptiveSimulation):
 
         epsilon = interface_thickness(K, min_cell_edge_length=True)
         adv_kwargs = {"u": u, "timestep": self.time_step, "subcycles": prms.subcycles}
-        reini_kwargs = {"epsilon": epsilon, "frequency": 3}
+        reini_kwargs = {"epsilon": epsilon, **prms.reinitialisation}
         self.level_set_solvers = [
             LevelSetSolver(
                 psi,

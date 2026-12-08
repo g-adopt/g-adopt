@@ -389,6 +389,19 @@ mumps_options = {"mat_mumps_icntl_13": 1, "mat_mumps_icntl_28": 1}
 # Time loop
 subcycles = 1
 iterations = 16
+# The equation the level sets reinitialise with, the gradient it reads, and the number
+# of advection steps between two reinitialisations: `parameswaran` integrates Eq. 17 of
+# Parameswaran and Mandal (2023) as a reaction, `scls_dg` the flux of Eqs 19 and 21 of
+# Shervani-Tabar and Vasilyev (2018), one conservation law across the cell faces whose
+# pseudo-time step follows the interface thickness, and which extruded meshes cannot
+# take; `projected` reads the gradient projected onto continuous elements at every
+# pseudo-step, `local` the gradient of the cell the level set lives in, which needs no
+# solve
+reinitialisation = {
+    "formulation": "parameswaran",
+    "gradient": "projected",
+    "frequency": 3,
+}
 checkpoint_frequency = 2.0 * myr_to_seconds
 output_frequency = 0.4 * myr_to_seconds
 # Span of the top boundary the surface velocity is differenced over to locate the
