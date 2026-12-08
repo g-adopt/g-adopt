@@ -16,14 +16,7 @@ from .free_surface_equation import (
     free_surface_normal,
     free_surface_volume_multiplier,
 )
-from .level_set_tools import (
-    LevelSetSolver,
-    assign_level_set_values,
-    interface_thickness,
-    material_entrainment,
-    material_field,
-    min_max_height,
-)
+from .level_set_tools import *
 from .limiter import VertexBasedP1DGLimiter
 from .nullspaces import create_stokes_nullspace, rigid_body_modes
 from .preconditioners import (
