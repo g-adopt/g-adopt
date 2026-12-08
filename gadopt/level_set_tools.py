@@ -1028,6 +1028,16 @@ class LevelSetSolver(SolverConfigurationMixin):
                 solver_parameters=self.solver_parameters["reini"],
             )
 
+        if self.bounded():
+            # The integral of each basis function over its cell and the volume of that
+            # cell, which the limiter divides to reach the mean of a cell's polynomial
+            self.cell_weights = fd.assemble(
+                fd.TestFunction(self.solution_space) * fd.dx
+            ).dat.data_ro
+            self.cell_volumes = fd.assemble(
+                fd.TestFunction(fd.FunctionSpace(self.mesh, "DG", 0)) * fd.dx
+            ).dat.data_ro
+
         self.step = 0
 
     def update_gradient(self) -> None:
@@ -1044,6 +1054,54 @@ class LevelSetSolver(SolverConfigurationMixin):
         _, direction = _gradient_magnitude(fd.grad(self.solution), self.gradient_floor)
 
         self.frozen_direction.interpolate(direction)
+
+    def bounded(self) -> bool:
+        """States whether the field is bounded after every stage that changes it."""
+        return self.reinitialisation and self.reini_kwargs["limiter"] == "scaling"
+
+    def limit_solution(self) -> None:
+        """Bounds the level set to [0, 1] without moving the mean of a cell.
+
+        The scaling limiter of Zhang and Shu: where a cell's polynomial leaves [0, 1],
+        its deviation from the cell mean is scaled by the largest factor that keeps it
+        inside, which leaves the mean where it was and the field within the bounds. A
+        mean that has itself left [0, 1], which a stage the limiter did not see can
+        leave, is the one case the scale cannot repair: the field then holds that mean
+        rather than the bounds, since moving it would move the integral the level set
+        states.
+
+        The extrema the scale reads are those of the polynomial at the nodes of its
+        space, which a discontinuous Lagrange space places at a point of the cell each:
+        the vertices at degree one, the vertices and the edge midpoints at degree two.
+        Zhang and Shu state that a quadratic staying inside the bounds at those six
+        points stays inside them over the triangle, and a cubic reaches its extrema
+        between them, where this reads no value.
+
+        The mean is the integral of the polynomial over the cell divided by the volume
+        of the cell, which the dofs state through the integrals of their own basis
+        functions: at degree two the vertex functions integrate to zero and the edge
+        ones to a third of the cell each, so their arithmetic mean is not the mean of
+        the polynomial.
+
+        The whole scheme bounds the field over its stages, which the time integrator
+        does not expose, so this bounds the step instead: the field the next step starts
+        from holds no excursion, whatever the stages of the step it just took held.
+        """
+        nodes = self.solution_space.cell_node_map().values
+        data = self.solution.dat.data
+        cells = data[nodes]
+        integral = np.einsum("ij,ij->i", cells, self.cell_weights[nodes])
+        mean = integral / self.cell_volumes
+        upper = cells.max(axis=1) - mean
+        lower = mean - cells.min(axis=1)
+        scale = np.ones_like(mean)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            scale = np.minimum(
+                scale, np.where(upper > 0.0, (1.0 - mean) / upper, np.inf)
+            )
+            scale = np.minimum(scale, np.where(lower > 0.0, mean / lower, np.inf))
+        scale = np.clip(scale, 0.0, 1.0)
+        data[nodes] = mean[:, None] + scale[:, None] * (cells - mean[:, None])
 
     def reinitialise(self) -> None:
         """Performs reinitialisation steps.
@@ -1070,6 +1128,8 @@ class LevelSetSolver(SolverConfigurationMixin):
                 self.update_direction()
             # Advance one reinitialisation step
             self.reini_integrator.advance()
+            if self.bounded():
+                self.limit_solution()
 
     def solve(
         self,
@@ -1099,6 +1159,11 @@ class LevelSetSolver(SolverConfigurationMixin):
             for _ in range(self.adv_kwargs["subcycles"]):
                 self.adv_solver.solve()
                 self.step += 1
+                if self.bounded():
+                    # The transport states a polynomial whose nodes need not sit inside
+                    # the bounds, and the reinitialisation that follows starts from what
+                    # it states, so the limiter bounds this stage as well
+                    self.limit_solution()
 
                 if (
                     apply_reinitialisation
