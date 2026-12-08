@@ -144,9 +144,11 @@ beside 3 GB of checkpoints, with `output_frequency` the knob if that is tight.
   whether the setup subducts across the range it should.
 - Sharp rule and the mantle fallback — the sharp rule gives the background phase to
   every node no level set claims above 0.5, and the note "No level set above 0.5" in
-  `notes.txt` asks what decides whether to keep it: does that unclaimed share fall
-  where the physics expects mantle, or where a level set drifted below 0.5? Over the
-  four frames of `split_production` it is 39 to 44 % of the nodes, 2 % of them
+  `notes.txt` asks what decides whether to keep it: does that unclaimed share fall where
+  the physics expects mantle, or where a level set drifted below 0.5? The reaction form
+  carries an area drift on the benchmarks, 2.21 % of the square and 1.15 % of the
+  vortex, which is of that size, though the drift this run states has not been measured.
+  Over the four frames of `split_production` it is 39 to 44 % of the nodes, 2 % of them
   unclaimed while some phase comes within 0.2, and the 3.1 to 4.6 % in the 0.4 to 0.6
   band never decide which phase wins, since no node is claimed twice. The nodes that
   flip between frames are the 2 % inside an interface, which the geometric blend keeps
@@ -172,10 +174,78 @@ beside 3 GB of checkpoints, with `output_frequency` the knob if that is tight.
   runs, 20 km at the production size, so its volume is a quadrature artefact: 4.8e-4
   from the degree-4 measure of the diagnostics against 0 from the default one and
   2.9e-3 analytically on a 1 300-cell mesh. The drift the log reports for that phase
-  therefore measures the interface's sub-cell position rather than conservation.
+  therefore measures the interface's sub-cell position rather than conservation;
+  the drift `Reinitialisation` states is the level set's own area, a separate
+  quantity.
 - Environment — `animate` stays on `release` and its Cython extension must be rebuilt
   whenever PETSc is rebuilt: the PyOP3 `main` branch cannot import against the release
   Firedrake, and an extension linked to an older PETSc soname does not load.
+
+## Reinitialisation
+
+Two formulations share `LevelSetSolver`. `parameswaran` integrates Eq. 17 of
+Parameswaran and Mandal (2023) as a reaction, `0.02` of pseudo-time in one step, on any
+mesh. `scls_dg` integrates Eqs 19 and 21 of Shervani-Tabar and Vasilyev (2018) as one
+conservation law across the faces of a discontinuous space on simplex cells, with `sip`
+diffusion at any degree or `ddg` from degree two, and one of four compressive fluxes.
+The first holds a profile through the strain that flattens the second, because its
+reaction reads every point at a rate of order one, at the cost of the area it drifts.
+The second conserves to rounding and needs the interface resolved by more than a cell,
+because its sharpening moves `psi (1 - psi)` at no more than a quarter per unit of
+pseudo-time.
+
+| Case | Reaction | Flux form |
+| --- | --- | --- |
+| Circle, 48 by 48, `epsilon = h` | 41.17 % of L1 | 47.8 to 49.2 % |
+| Square, 48 by 48, `epsilon = h` | 28.42 % | 16.5 to 18.6 % |
+| Vortex, one period, adapted | 15.00 % | 75.5 to 84.3 % |
+| Disk, one period, adapted | 1.079 % | unmeasured |
+| Rayleigh-Taylor, adapted | stable to t 400 | stable to t 120 |
+
+The area states the same split: the reaction form loses 1.24 % of the circle and gains
+2.21 % of the square, 1.15 % of the vortex and 0.036 % of the disk, where the flux forms
+hold the uniform shapes to rounding and the vortex to -0.2 to -0.6 %, which is the
+transport's share rather than the reinitialisation's.
+
+Three defects were found and closed on the way, each of which supersedes numbers
+recorded before it. The facet averages read `avg(dot(flux, n))` over an unrestricted
+`FacetNormal`, which UFL restricts per side, so a smooth flux cancels: the interior
+penalty was penalty-only, consistent for no mesh and dissipative only where facets align
+with the axes, which is why uniform meshes held and adapted ones overflowed.
+`_average_along_normal` states the average with one normal, in seven places. The
+pseudo-step followed the thickness alone, so an adapted mesh, whose cells beside the
+interface are as thin as the interface, took a step past what the explicit diffusion
+admits; it is now `min(0.05 epsilon, h^2 / (8 kappa epsilon))`, for `kappa` three times
+`(k + 1)(k + 2)`, with the steps that cover the same pseudo-time, and both are restated
+from the mesh whenever `set_up_solvers` runs. The compressive direction was stated once
+per call, which a call of sixteen steps outlives; it now follows the field each step
+starts from. `limiter` bounds the transported field as well as each step, worth 8.8
+points on the vortex and nothing where the transport is resolved.
+
+The ratio of the thickness to the cell governs the flux form, and the default sits on
+the wrong side of it. `interface_thickness` states `0.35 h` to keep materials
+immiscible, a constraint about material fields rather than about holding a profile; the
+flux form wants the thickness at or above the cell. Lowering `h_min` cannot raise the
+ratio while the thickness follows the mesh, since it states `0.35` of whatever the mesh
+holds and has no fixed point below; `scale` states it directly. Sweeps per call follow
+`14.4 (epsilon / h)^2` and the advection steps follow the inverse of the cell, so a
+ratio of four costs about sixty-four times a run of ratio one, which the vortex states
+as twenty-five steps in thirteen minutes at a ratio of two, seven hours for a period,
+against half an hour at one.
+
+What is left, in the order worth taking it. Measure the disk for the flux forms, the one
+benchmark where they are expected to compete and where conservation is the difference
+worth stating. Decide the target: the subduction case reinitialises every third step
+with `parameswaran` on a thickness of `0.35 h`, which is the flux form's worst regime,
+so either `scale` rises or `scls_dg` stays a research variant. If it is pursued, treat
+the diffusion implicitly before further benchmarks, which removes the `h^-2` in the
+sweeps and the `h^-1` in the steps together. Then the Rayleigh-Taylor case to t 1000,
+two to four hours of a core, for whichever survive. Two facts about the harness belong
+with these: the diagnostics measure only on multiples of the cadence, so a run whose
+step count misses one states no final error, and the transport needs the step the
+smallest cell admits, since the reaction form states `DIVERGED_FUNCTION_NANORINF` at a
+step of `0.8` on the disk where `0.4` holds it. Runs go concurrently, one core each:
+four ranks state 1.2 times the throughput of one on ten thousand cells.
 
 ## Resolved
 
