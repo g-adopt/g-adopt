@@ -25,13 +25,18 @@ def _blend(
 ) -> Expr:
     """Blends a value of each material phase over the phases of the run.
 
+    The phases are stated once, as the dictionary `parameters.materials` orders, and
+    `material_field` states both the blend and the shares it applies.
+
     Args:
       psi:
         The level-set fields, one per material phase excluding the background phase
       values:
         The value of each material phase, keyed by material
       interface:
-        How `material_field` blends one phase into the next
+        How the phases blend into one another, stated by `material_field`, which accepts
+        `arithmetic`, `geometric`, `harmonic`, `sharp`, `sharp_adjoint`, and
+        `sharp_smooth`
 
     Returns:
       The field of the property across the domain

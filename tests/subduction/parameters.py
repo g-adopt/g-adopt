@@ -391,6 +391,11 @@ subcycles = 1
 iterations = 16
 checkpoint_frequency = 2.0 * myr_to_seconds
 output_frequency = 0.4 * myr_to_seconds
+# Span of the top boundary the surface velocity is differenced over to locate the
+# trench: the plate boundary converges over tens of kilometres, while neighbouring
+# vertices sit a few apart, so their difference states the discretisation rather
+# than the flow
+trench_span = 5e4 / distance_scale
 
 # Restart checkpoint to resume from, or None to start from the initial condition. A
 # checkpoint carries its mesh, its solutions, and the state a restart resumes from,
