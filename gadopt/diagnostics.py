@@ -9,44 +9,22 @@ import numpy as np
 from ufl.core.expr import Expr
 from ufl.core.operator import Operator
 from ufl.core.terminal import Terminal
+from ufl.geometry import FacetNormal
 from mpi4py import MPI
-from functools import cache, cached_property, partial, _make_key
+from functools import cached_property, _make_key, wraps
 
 from firedrake.ufl_expr import extract_unique_domain
 from .utility import CombinedSurfaceMeasure, vertical_component, horizontal_components
 from collections.abc import Sequence
 from typing import Literal
 from collections import defaultdict
+from weakref import WeakKeyDictionary
 
-__all__ = ["BaseDiagnostics", "GeodynamicalDiagnostics", "GIADiagnostics"]
+__all__ = ["BaseDiagnostics", "GIADiagnostics", "GeodynamicalDiagnostics"]
 
-
-# Free functions to allow caching of attributes that may be common among
-# multiple functions
-@cache
-def get_dx(mesh, quad_degree: int) -> fd.Measure:
-    return fd.dx(domain=mesh, degree=quad_degree)
+_weak_func_op_cache = WeakKeyDictionary()
 
 
-@cache
-def get_ds(mesh, quad_degree: int) -> fd.Measure:
-    if mesh.extruded:
-        return CombinedSurfaceMeasure(mesh, quad_degree)
-    else:
-        return fd.ds(domain=mesh, degree=quad_degree)
-
-
-@cache
-def get_normal(mesh):
-    return fd.FacetNormal(mesh)
-
-
-@cache
-def get_volume(dx):
-    return fd.assemble(fd.Constant(1) * dx)
-
-
-@cache
 def extract_functions(func_or_op: Expr) -> set[fd.Function]:
     """Extract all Firedrake functions associated with a UFL expression.
 
@@ -65,127 +43,204 @@ def extract_functions(func_or_op: Expr) -> set[fd.Function]:
     """
     if isinstance(func_or_op, fd.Function):
         return {func_or_op}
-    elif isinstance(func_or_op, Operator):
-        funcs = set()
-        for f in func_or_op.ufl_operands:
-            funcs |= extract_functions(f)
-        return funcs
     elif isinstance(func_or_op, Terminal):
         # Some other UFL object
         return set()
-    else:
+    elif not isinstance(func_or_op, Operator):
         raise TypeError("Invalid type")
 
+    # Only create entries for expressions, creating entries for functions
+    # causes those functions to remain alive unnecessarily
+    if func_or_op not in _weak_func_op_cache:
+        _weak_func_op_cache[func_or_op] = set()
+        for f in func_or_op.ufl_operands:
+            _weak_func_op_cache[func_or_op] |= extract_functions(f)
 
-def ts_cache(
-    _func=None,
-    *,
-    input_funcs: str | Sequence[str] | None = None,
-    make_key=partial(_make_key, typed=False),
-):
-    """Cache the results of a diagnostic function on a per-timestep basis
+    return _weak_func_op_cache[func_or_op]
 
-    This function creates a decorator that caches the results of any diagnostic
-    function found in a BaseDiagnostic object (or any subclass thereof) for as long
-    as the underlying Firedrake functions remain unmodified. The modification of
-    Firedrake functions is tracked by the `dat_version` attribute of the `dat` object
-    which is based on the 'state' of the underlying PETSc object (see e.g.
-    https://petsc.org/release/manualpages/Sys/PetscObjectStateGet/). pyop3 also
-    maintains a similar counter for non-PETSc objects.
 
-    The purpose of this decorator is to allow multiple calls to the same diagnostic
-    function within a timestep to reuse already computed quantities (e.g. Nusselt
-    numbers on top/bottom boundaries in energy conservation calculations) or for
-    underlying diagnostic algorithms to calculate multiple diagnostics at once when
-    it is efficient to do so (e.g. min/max field values - in large parallel applications
-    small reductions are dominated by network communication time, so it costs almost no
-    extra calculate both the minimum and maximum value of the same field
-    simultaneously).
+class InstanceCacheMixin:
+    @staticmethod
+    def ts_cache(
+        _func=None,
+        *,
+        input_funcs: str | Sequence[str] | None = None,
+    ):
+        """Cache the results of a diagnostic function on a per-timestep basis
 
-    Args:
-        _func (optional):
-            Used to determine if the decorator is being called with or without
-            parentheses.
-        input_funcs (optional):
-            A string or Sequence of strings of Firedrake functions that the cached
-            results depend on. The decorator will automatically detect Firedrake
-            functions in its arguments, this allows custom diagnostics that do not
-            take functions as arguments to correctly track dependent functions.
-            Default behaviour is to track automatically detected functions only.
-        make_key (optional):
-            A function to turn *args and **kwargs into a valid  dictionary key.
-            Defaults to the same method used by functools.cache with typed=False.
+        This function creates a decorator that caches the results of any diagnostic
+        function found in a BaseDiagnostic object (or any subclass thereof) for as long
+        as the underlying Firedrake functions remain unmodified. The modification of
+        Firedrake functions is tracked by the `dat_version` attribute of the `dat` object
+        which is based on the 'state' of the underlying PETSc object (see e.g.
+        https://petsc.org/release/manualpages/Sys/PetscObjectStateGet/). pyop3 also
+        maintains a similar counter for non-PETSc objects.
 
-    Raises:
-        TypeError:
-            The decorator has been used on an object that is not a G-ADOPT
-            BaseDiagnostic object
-            An attribute specified in `input_funcs` is not a Firedrake function
+        The purpose of this decorator is to allow multiple calls to the same diagnostic
+        function within a timestep to reuse already computed quantities (e.g. Nusselt
+        numbers on top/bottom boundaries in energy conservation calculations) or for
+        underlying diagnostic algorithms to calculate multiple diagnostics at once when
+        it is efficient to do so (e.g. min/max field values - in large parallel applications
+        small reductions are dominated by network communication time, so it costs almost no
+        extra calculate both the minimum and maximum value of the same field
+        simultaneously).
 
-        AttributeError:
-            The BaseDiagnostic object does not have an attribute named in the
-            `input_funcs` argument.
-    """
+        Args:
+            _func (optional):
+                Used to determine if the decorator is being called with or without
+                parentheses.
+            input_funcs (optional):
+                A string or Sequence of strings of Firedrake functions that the cached
+                results depend on. The decorator will automatically detect Firedrake
+                functions in its arguments, this allows custom diagnostics that do not
+                take functions as arguments to correctly track dependent functions.
+                Default behaviour is to track automatically detected functions only.
+        Raises:
+            TypeError:
+                The decorator has been used on an object that is not a G-ADOPT
+                BaseDiagnostic object
+                An attribute specified in `input_funcs` is not a Firedrake function
 
-    def ts_cache_decorator(diag_func):
-        cache = {}
-        funcs = defaultdict(set)
-        object_state = defaultdict(lambda: defaultdict(lambda: int(-1)))
-        check_funcs = set()
-        if input_funcs is not None:
-            check_funcs |= set(
-                (input_funcs,) if isinstance(input_funcs, str) else input_funcs
-            )
+            AttributeError:
+                The BaseDiagnostic object does not have an attribute named in the
+                `input_funcs` argument.
+        """
 
-        def wrapper(*args, **kwargs):
-            key = make_key(args, kwargs)
-            if key not in cache:
-                # Do all sanity checking on the first call to the decorator
-                if len(args) == 0 or not isinstance(args[0], BaseDiagnostics):
-                    raise TypeError(
-                        "This decorator can only be used on G-ADOPT Diagnostics functions"
+        def ts_cache_decorator(diag_func):
+            @wraps(diag_func)
+            def wrapper(self, *args, **kwargs):
+                if not hasattr(self, "_ts_cache"):
+                    self._ts_cache = {
+                        "cache": {},
+                        "funcs": defaultdict(set),
+                        "object_state": defaultdict(lambda: defaultdict(lambda: -1)),
+                        "check_funcs": set(),
+                    }
+                if input_funcs is not None:
+                    self._ts_cache["check_funcs"] |= set(
+                        (input_funcs,) if isinstance(input_funcs, str) else input_funcs
                     )
-                # Find all Firedrake functions in the arguments to this decorator
-                for arg in args[1:]:
-                    if isinstance(arg, Expr):
-                        funcs[key] |= extract_functions(arg)
-                for arg in kwargs.values():
-                    if isinstance(arg, Expr):
-                        funcs[key] |= extract_functions(arg)
-                # Add any functions that were specified in the arguments to the
-                # decorator factory
-                for f in check_funcs:
-                    if hasattr(args[0], f):
-                        func = getattr(args[0], f)
-                    else:
-                        raise AttributeError(
-                            f"No function named {f} found registered to this diagnostic object"
-                        )
-                    if not isinstance(func, fd.Function):
+                key = _make_key((diag_func, args), kwargs, typed=False)
+                if key not in self._ts_cache["cache"]:
+                    # Do all sanity checking on the first call to the decorator
+                    if not isinstance(self, BaseDiagnostics):
                         raise TypeError(
-                            f"This diagnostic object has an attribute named {f} but it is not a Firedrake function"
+                            "This decorator can only be used on G-ADOPT Diagnostics functions"
                         )
-                    funcs[key].add(func)
-            if (
-                any(object_state[key][f] != f.dat.dat_version for f in funcs[key])
-                or not funcs[key]
-            ):
-                cache[key] = diag_func(*args, **kwargs)
-                for f in funcs[key]:
-                    object_state[key][f] = f.dat.dat_version
-            return cache[key]
+                    # Find all Firedrake functions in the arguments to this decorator
+                    for arg in args:
+                        if isinstance(arg, Expr):
+                            self._ts_cache["funcs"][key] |= extract_functions(arg)
+                    for arg in kwargs.values():
+                        if isinstance(arg, Expr):
+                            self._ts_cache["funcs"][key] |= extract_functions(arg)
+                    # Add any functions that were specified in the arguments to the
+                    # decorator factory
+                    for f in self._ts_cache["check_funcs"]:
+                        if hasattr(self, f):
+                            func = getattr(self, f)
+                        else:
+                            raise AttributeError(
+                                f"No function named {f} found registered to this diagnostic object"
+                            )
+                        if not isinstance(func, fd.Function):
+                            raise TypeError(
+                                f"This diagnostic object has an attribute named {f} but it is not a Firedrake function"
+                            )
+                        self._ts_cache["funcs"][key].add(func)
+                if (
+                    any(
+                        self._ts_cache["object_state"][key][f] != f.dat.dat_version
+                        for f in self._ts_cache["funcs"][key]
+                    )
+                    or not self._ts_cache["funcs"][key]
+                ):
+                    self._ts_cache["cache"][key] = diag_func(self, *args, **kwargs)
+                    for f in self._ts_cache["funcs"][key]:
+                        self._ts_cache["object_state"][key][f] = f.dat.dat_version
+                return self._ts_cache["cache"][key]
+
+            return wrapper
+
+        # See if we're being called as @ts_cache or @ts_cache().
+        if _func is None:
+            # We're called with parens.
+            return ts_cache_decorator
+        # We're called as @ts_cache without parens.
+        return ts_cache_decorator(_func)
+
+    @staticmethod
+    def cache(func):
+        """Cache the results of a method to a dict within the instance
+
+        To be used as a decorator. Creates the _instance_cache dict as a class member
+        if it does not already exist and populates it with the results of func().
+        Intended to act in the same manner as functools.cache but have the cache
+        destroyed when the object it is attached to is destroyed
+        """
+
+        @wraps(func)
+        def wrapper(self, *args, **kwargs):
+            if not hasattr(self, "_instance_cache"):
+                self._instance_cache = {}
+            key = _make_key((func, *args), kwargs, typed=False)
+            if key not in self._instance_cache:
+                self._instance_cache[key] = func(self, *args, **kwargs)
+            return self._instance_cache[key]
 
         return wrapper
 
-    # See if we're being called as @ts_cache or @ts_cache().
-    if _func is None:
-        # We're called with parens.
-        return ts_cache_decorator
-    # We're called as @ts_cache without parens.
-    return ts_cache_decorator(_func)
+
+class MeshContext(InstanceCacheMixin):
+    """Holds objects that can be derived from a Firedrake mesh.
+
+    This class calculates and caches properties and quantities that can be derived
+    from Firedrake meshes. A single MeshContext objects will typically be shared with
+    all FunctionContext objects whose associated functions all reside on the same
+    mesh.
+
+    Typical usage example:
+
+      F = Function(mesh)
+      G = Function(mesh)
+      mc = MeshContext(mesh)
+      function_contexts[F] = FunctionContext(quad_degree, F)
+      function_contexts[F].mesh_context = mc
+      function_contexts[G] = FunctionContext(quad_degree, G)
+      function_contexts[G].mesh_context = mc
 
 
-class FunctionContext:
+    Args:
+        mesh: Mesh
+    """
+    def __init__(self, mesh: fd.MeshGeometry):
+        self._mesh = mesh
+
+    @property
+    def mesh(self) -> fd.MeshGeometry:
+        return self._mesh
+
+    @InstanceCacheMixin.cache
+    def get_dx(self, quad_degree: int) -> fd.Measure:
+        return fd.dx(domain=self._mesh, degree=quad_degree)
+
+    @InstanceCacheMixin.cache
+    def get_ds(self, quad_degree: int) -> fd.Measure:
+        if self._mesh.extruded:
+            return CombinedSurfaceMeasure(self._mesh, quad_degree)
+        else:
+            return fd.ds(domain=self._mesh, degree=quad_degree)
+
+    @InstanceCacheMixin.cache
+    def get_normal(self) -> FacetNormal:
+        return fd.FacetNormal(self._mesh)
+
+    @InstanceCacheMixin.cache
+    def get_volume(self, dx: fd.Measure):
+        return fd.assemble(fd.Constant(1) * dx)
+
+
+class FunctionContext(InstanceCacheMixin):
     """Hold objects that can be derived from a Firedrake Function.
 
     This class gathers references to objects that can be pulled from a Firedrake
@@ -209,10 +264,19 @@ class FunctionContext:
         self._function = func
         self._quad_degree = quad_degree
 
-    @cached_property
+    @property
     def function(self):
         """The function associated with the instance"""
         return self._function
+
+    @property
+    def mesh_context(self):
+        """The mesh_context associated with the mesh on which this function is defined"""
+        return self._mesh_context
+
+    @mesh_context.setter
+    def mesh_context(self, ctx: MeshContext):
+        self._mesh_context = ctx
 
     @cached_property
     def mesh(self):
@@ -230,7 +294,9 @@ class FunctionContext:
         The volume integration measure defined by the mesh and
         `quad_degree` passed when creating this instance
         """
-        return get_dx(self.mesh, self._quad_degree)
+        if not hasattr(self, "_mesh_context"):
+            raise AttributeError("mesh_context must be set before using this function")
+        return self._mesh_context.get_dx(self._quad_degree)
 
     @cached_property
     def ds(self):
@@ -238,17 +304,23 @@ class FunctionContext:
         The surface integration measure defined by the mesh and
         `quad_degree` passed when creating this instance
         """
-        return get_ds(self.mesh, self._quad_degree)
+        if not hasattr(self, "_mesh_context"):
+            raise AttributeError("mesh_context must be set before using this function")
+        return self._mesh_context.get_ds(self._quad_degree)
 
     @cached_property
     def normal(self):
         """The facet normal of the mesh belonging to this instance"""
-        return get_normal(self.mesh)
+        if not hasattr(self, "_mesh_context"):
+            raise AttributeError("mesh_context must be set before using this function")
+        return self._mesh_context.get_normal()
 
     @cached_property
     def volume(self):
         """The volume of the mesh belonging to this instance"""
-        return get_volume(self.dx)
+        if not hasattr(self, "_mesh_context"):
+            raise AttributeError("mesh_context must be set before using this function")
+        return self.mesh_context.get_volume(self.dx)
 
     @cached_property
     def boundary_ids(self):
@@ -257,7 +329,7 @@ class FunctionContext:
             ("top", "bottom") if self.mesh.extruded else ()
         )
 
-    @cache
+    @InstanceCacheMixin.cache
     def check_boundary_id(self, boundary_id: Sequence[int | str] | int | str) -> None:
         """Check if a boundary id or tuple of boundary ids is valid"""
         # strings are Sequences, so have to handle this first otherwise this function
@@ -272,13 +344,15 @@ class FunctionContext:
             if boundary_id not in self.boundary_ids:
                 raise KeyError("Invalid boundary ID for function")
 
-    @cache
+    @InstanceCacheMixin.cache
     def surface_area(self, boundary_id: Sequence[int | str] | int | str):
         """The surface area of the mesh on the boundary belonging to boundary_id"""
+        if not hasattr(self, "_mesh_context"):
+            raise AttributeError("mesh_context must be set before using this function")
         self.check_boundary_id(boundary_id)
-        return get_volume(self.ds(boundary_id))
+        return self.mesh_context.get_volume(self.ds(boundary_id))
 
-    @cache
+    @InstanceCacheMixin.cache
     def get_boundary_nodes(
         self, boundary_id: Sequence[int | str] | int | str
     ) -> np.ndarray:
@@ -302,7 +376,7 @@ class FunctionContext:
         return nodes[nodes < n_owned]
 
 
-class BaseDiagnostics:
+class BaseDiagnostics(InstanceCacheMixin):
     """A base class containing useful operations for diagnostics
 
     For each Firedrake function passed as a keyword argument in the `funcs` parameter,
@@ -335,6 +409,7 @@ class BaseDiagnostics:
         remaining keyword arguments through to `register_functions`.
         """
         self._function_contexts: dict[fd.Function | Operator, FunctionContext] = {}
+        self._mesh_contexts: dict[fd.MeshGeometry, MeshContext] = {}
         self._quad_degree = quad_degree
         self._mixed_functions: list[str] = []
         self.register_functions(**funcs)
@@ -395,6 +470,10 @@ class BaseDiagnostics:
     def _init_single_func(self, quad_degree: int, func: fd.Function):
         """Create a FunctionContext for a single function"""
         self._function_contexts[func] = FunctionContext(quad_degree, func)
+        mesh = self._function_contexts[func].mesh
+        if mesh not in self._mesh_contexts:
+            self._mesh_contexts[mesh] = MeshContext(mesh)
+        self._function_contexts[func].mesh_context = self._mesh_contexts[mesh]
 
     def __getattr__(self, name: str):
         if name in self._mixed_functions:
@@ -410,7 +489,7 @@ class BaseDiagnostics:
     #            cache common UFL expressions (e.g. get_upward_component)
     #
 
-    @cache
+    @InstanceCacheMixin.cache
     def _check_present(self, func_or_op: Expr) -> None:
         """Check if a Firedrake function is known to this instance.
 
@@ -431,7 +510,7 @@ class BaseDiagnostics:
                     f"Function {func} is not present in this diagnostic object"
                 )
 
-    @cache
+    @InstanceCacheMixin.cache
     def _check_dim_valid(self, f: Expr) -> None:
         """
         Determine if the 'dim' argument can be used when searching for an expression
@@ -445,7 +524,7 @@ class BaseDiagnostics:
                 "Requested a min/max over function component but the function is scalar"
             )
 
-    @cache
+    @InstanceCacheMixin.cache
     def _check_boundary_id(
         self, f: fd.Function, boundary_id: Sequence[int | str] | int | str | None
     ) -> None:
@@ -464,7 +543,7 @@ class BaseDiagnostics:
         if boundary_id is not None:
             self._function_contexts[f].check_boundary_id(boundary_id)
 
-    @cache
+    @InstanceCacheMixin.cache
     def _get_measure(
         self,
         func_or_op: fd.Function | Operator,
@@ -492,7 +571,7 @@ class BaseDiagnostics:
             else:
                 return self._function_contexts[func].ds(boundary_id)
 
-    @cache
+    @InstanceCacheMixin.cache
     def _get_func_for_op(self, op: Operator) -> fd.Function:
         """Return a function on which to interpolate a UFL operator.
 
@@ -553,7 +632,7 @@ class BaseDiagnostics:
             )
         return self._function_contexts[op].function
 
-    @cache
+    @InstanceCacheMixin.cache
     def get_upward_component(self, f: fd.Function) -> Operator:
         """Get the upward (against gravity) component of a function.
 
@@ -571,7 +650,7 @@ class BaseDiagnostics:
         self._check_dim_valid(f)  # Can't take upward component of a scalar function
         return vertical_component(f)
 
-    @cache
+    @InstanceCacheMixin.cache
     def get_horizontal_components(self, f: fd.Function) -> Operator:
         """Get the vector UFL expression orthogonal to gravity of a vector function.
 
@@ -594,7 +673,7 @@ class BaseDiagnostics:
     #            Shared implementations for user-facing functions go here
     #
 
-    @ts_cache
+    @InstanceCacheMixin.ts_cache
     def _minmax(
         self,
         func_or_op: fd.Function | Operator,
@@ -671,7 +750,7 @@ class BaseDiagnostics:
         """
         return -self._minmax(func_or_op, boundary_id, dim)[1]
 
-    @ts_cache
+    @InstanceCacheMixin.ts_cache
     def integral(
         self,
         f: fd.Function,
@@ -692,7 +771,7 @@ class BaseDiagnostics:
         measure = self._get_measure(f, boundary_id)
         return fd.assemble(f * measure)
 
-    @ts_cache
+    @InstanceCacheMixin.ts_cache
     def l1norm(
         self, f: fd.Function, boundary_id: Sequence[int | str] | int | str | None = None
     ) -> float:
@@ -711,7 +790,7 @@ class BaseDiagnostics:
         measure = self._get_measure(f, boundary_id)
         return fd.assemble(abs(f) * measure)
 
-    @ts_cache
+    @InstanceCacheMixin.ts_cache
     def l2norm(
         self, f: fd.Function, boundary_id: Sequence[int | str] | int | str | None = None
     ) -> float:
@@ -730,7 +809,7 @@ class BaseDiagnostics:
         measure = self._get_measure(f, boundary_id)
         return fd.sqrt(fd.assemble(fd.dot(f, f) * measure))
 
-    @ts_cache
+    @InstanceCacheMixin.ts_cache
     def rms(self, f: fd.Function) -> float:
         """Calculate the RMS of a function over the domain associated with it
 
@@ -807,7 +886,7 @@ class GeodynamicalDiagnostics(BaseDiagnostics):
         """Return UFL expression for velocity components orthogonal to the upward normal."""
         return self.get_horizontal_components(self.u)
 
-    @ts_cache(input_funcs=["T"])
+    @InstanceCacheMixin.ts_cache(input_funcs=["T"])
     def Nu_top(self, scale: float = 1.0):
         return (
             -scale
@@ -818,7 +897,7 @@ class GeodynamicalDiagnostics(BaseDiagnostics):
             / self._function_contexts[self.T].surface_area(self.top_id)
         )
 
-    @ts_cache(input_funcs="T")
+    @InstanceCacheMixin.ts_cache(input_funcs="T")
     def Nu_bottom(self, scale: float = 1.0):
         return (
             scale
