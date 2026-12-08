@@ -26,7 +26,7 @@ from gadopt import *
 
 nx, ny = 60, 60  # Number of cells in x and y directions.
 
-mesh = Mesh("square.msh", quadrilateral=True)  # Square mesh generated via gmsh
+mesh = Mesh("square.msh")  # Square mesh generated via gmsh
 mesh.cartesian = True
 boundary = get_boundary_ids(mesh)
 
