@@ -82,3 +82,7 @@ jobs:
     uses: g-adopt/workflows/.github/workflows/gadopt-ci.yml@main
     with:
       target_container: ${{ inputs.target_container || '' }}
+      CLOUDFLARE_NAMESPACE_ID: ${{ vars.CLOUDFLARE_NAMESPACE_ID }}
+    secrets:
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
