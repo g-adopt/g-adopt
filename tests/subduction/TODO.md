@@ -1,14 +1,18 @@
 # Subduction case: status and open questions
 
-An oceanic plate with a weak layer at its surface subducts beneath a continental
-overriding plate, with temperature-dependent creep, plasticity, phase level sets, and
-an adaptively refined mesh. `adaptive_subduction.py` is the case,
-`adaptive_subduction_debug.py` adds a memory probe to it, and the remaining modules
-hold its parameters, its initial fields, its rheology, and its mesh. The case is a
+An oceanic plate with a weak layer at its surface subducts beneath an overriding plate
+that cools as oceanic lithosphere, `parameters.overriding_plate` being `"ocean"` at 20
+Myr, with temperature-dependent creep, plasticity, phase level sets, and an adaptively
+refined mesh. The crustal and lithospheric phases are still carried as material boxes
+across the overriding side, which the open items state. `adaptive_subduction.py` is the
+case, `adaptive_subduction_debug.py` adds a memory probe to it, and the remaining
+modules hold its parameters, its initial fields, its rheology, its mesh, its frame
+report in `diagnostics.py`, and its trench estimators in `trench.py`. The case is a
 research example rather than a regression test, for the reason in Open.
 
-It runs: the 8 Myr production job completed on Gadi in 3 h 13 m and 668 SU across
-twenty-four remeshes, without a divergence or a NaN. What follows states the
+`production_new/` is running: 102 frames to 40.4 Myr at the time of writing, 134k to
+160k cells, and no non-finite value in any of them. The earlier 8 Myr job completed on
+Gadi in 3 h 13 m and 668 SU across twenty-four remeshes. What follows states the
 configuration, how to run it, what is still in progress or open, and, last, the audit
 trail of what closed and the numbers that closed it.
 
@@ -18,29 +22,33 @@ trail of what closed and the numbers that closed it.
   default; the incoming plate is 100 Myr old and the overriding one 20 Myr.
 - Five phases: mantle, weak layer (6 km), upper crust (25 km), lower crust (40 km),
   lithosphere (150 km).
-- Creep: diffusion, dislocation, and Peierls per phase, with the strain rate
-  partitioned between them inside the viscosity expression, `parameters.partition`
-  choosing `"newton"`; a geometric yield rule at a friction coefficient of 0.25, and
-  0.015 in the weak layer; viscosity bounded to 1e18 - 1e25 Pa s.
+- Creep: diffusion, dislocation, and Peierls per phase, with the strain rate partitioned
+  between them inside the viscosity expression, `parameters.partition` choosing
+  `"newton"`; a geometric yield rule at a friction coefficient of 0.25, and 0.015 in the
+  weak layer; viscosity bounded to 1e18 - 1e25 Pa s, and the deformation mechanism
+  reporting on a discontinuous space of degree zero, a tag being a category rather than
+  a quantity.
 - Initial Stokes solve at the reference viscosity, then up to eight Picard iterations
   at 5e-2 relative velocity change, then Newton.
-- Stokes `direct` with a `bisection` line search, 300 iterations and `rtol` 1e-5;
-  energy through Irksome at `ImplicitMidpoint`; level-set advection and
-  reinitialisation every third step; CFL 0.6 under a 0.4 Myr ceiling on the step.
+- Stokes `direct` with a `bisection` line search, 300 iterations and `rtol` 1e-5; energy
+  through Irksome at `ImplicitMidpoint`; level-set advection every step and
+  reinitialisation every third, on `parameters.reinitialisation`, which states
+  `parameswaran`, a projected gradient, and the frequency; CFL 0.6 under a 0.4 Myr
+  ceiling on the step.
 - Mesh adaptation every 16 steps at a `target_complexity` of 300 000, driven by the
   level sets, the strain rate in log, the temperature, the velocity, and the
   viscosity; checkpoint every 2 Myr and output every 0.4 Myr, out to 50 Myr.
 
 ## How to run
 
-`production/` carries the modules and the `job.sh` that starts a 24 h, 104-core job
-from `parameters.restart`. Each job must copy the newest checkpoint out of
-`checkpoints/`, which a run recreates and a restart cannot start inside, into
+`production/` and `production_new/` carry the modules and the `job.sh` that starts a job
+of 24 h on 104 cores from `parameters.restart`. Each job must copy the newest checkpoint
+out of `checkpoints/`, which a run recreates and a restart cannot start inside, into
 `restart/`, and point `parameters.restart` at the copy. Set `ulimit -c 0`: a crash at
-2.6 GB/rank writes about 270 GB of core into the working directory and fills the
-scratch quota, and the MUMPS fault that once motivated cores is now avoided by the
-control integers. Output runs at 0.55 GB per Myr, so 50 Myr is about 28 GB of frames
-beside 3 GB of checkpoints, with `output_frequency` the knob if that is tight.
+2.6 GB/rank writes about 270 GB of core into the working directory and fills the scratch
+quota, and the MUMPS fault that once motivated cores is now avoided by the control
+integers. Output runs at 0.55 GB per Myr, so 50 Myr is about 28 GB of frames beside 3 GB
+of checkpoints, with `output_frequency` the knob if that is tight.
 
 ## In progress
 
@@ -105,9 +113,10 @@ beside 3 GB of checkpoints, with `output_frequency` the knob if that is tight.
   it starts from while `bisection` climbs 20-fold to 1.56e6 and then converges in 49
   iterations. A trust-region Newton, `newtontr` with `snes_tr_delta0` 0.2, is the
   variant `notes.txt` proposes and nothing has tried.
-- Free-surface deflection — -1.37 km after the initial solve and -5.71 km by 4 Myr,
-  with +1.11 km of uplift elsewhere. Check what `auto_volume_multiplier` allows,
-  whether the trench depth is physical, and what water load it implies.
+- Free-surface deflection — -1.37 km after the initial solve and -5.71 km by 4 Myr, with
+  +1.11 km of uplift elsewhere; `production_new/` reaches -3.8 km and +2.0 km by frame
+  101. Check what `auto_volume_multiplier` allows, whether the trench depth is physical,
+  and what water load it implies.
 
 ## Open
 
@@ -172,11 +181,11 @@ beside 3 GB of checkpoints, with `output_frequency` the knob if that is tight.
   `viscosity_variants.py` names `rheology.yield_point`.
 - Weak layer against the mesh — at 6 km the phase is thinner than any cell the case
   runs, 20 km at the production size, so its volume is a quadrature artefact: 4.8e-4
-  from the degree-4 measure of the diagnostics against 0 from the default one and
-  2.9e-3 analytically on a 1 300-cell mesh. The drift the log reports for that phase
-  therefore measures the interface's sub-cell position rather than conservation;
-  the drift `Reinitialisation` states is the level set's own area, a separate
-  quantity.
+  from the degree-4 measure of the diagnostics against 0 from the default one and 2.9e-3
+  analytically on a 1 300-cell mesh. The drift the log reports for that phase therefore
+  measures the interface's sub-cell position rather than conservation; the drift
+  `Reinitialisation` states is the level set's own area, a separate quantity, which
+  `production_new/` puts at 0.00314 to 0.00335 of the domain over 40.4 Myr.
 - Environment — `animate` stays on `release` and its Cython extension must be rebuilt
   whenever PETSc is rebuilt: the PyOP3 `main` branch cannot import against the release
   Firedrake, and an extension linked to an older PETSc soname does not load.
@@ -207,6 +216,16 @@ The area states the same split: the reaction form loses 1.24 % of the circle and
 hold the uniform shapes to rounding and the vortex to -0.2 to -0.6 %, which is the
 transport's share rather than the reinitialisation's.
 
+`production_new/` states the net drift of a run of the case, the shares of the
+reinitialisation, the transport, and the remeshing being inseparable. Over frames 0 to
+101, that is 40.4 Myr, the weak layer gains 6.7 % of its area, 0.00314 to 0.00335 of the
+domain, where the upper crust loses 1.5 %, the lower crust 1.1 %, and the lithosphere
+0.4 %; over the same span the four fields leave [0, 1], from -0.57 to 1.58. The areas
+are integrals of the output field, which the midpoint rule states exactly on the
+quadratic triangles, and the mesh area holds at 2.758621 throughout. The volume drift
+the log reports for a material phase is a different quantity, the sub-cell position of
+its interface.
+
 Three defects were found and closed on the way, each of which supersedes numbers
 recorded before it. The facet averages read `avg(dot(flux, n))` over an unrestricted
 `FacetNormal`, which UFL restricts per side, so a smooth flux cancels: the interior
@@ -219,8 +238,20 @@ admits; it is now `min(0.05 epsilon, h^2 / (8 kappa epsilon))`, for `kappa` thre
 `(k + 1)(k + 2)`, with the steps that cover the same pseudo-time, and both are restated
 from the mesh whenever `set_up_solvers` runs. The compressive direction was stated once
 per call, which a call of sixteen steps outlives; it now follows the field each step
-starts from. `limiter` bounds the transported field as well as each step, worth 8.8
-points on the vortex and nothing where the transport is resolved.
+starts from.
+
+The limiter binds the level set alone, in the two places the solver takes it: the field
+the transport leaves after each subcycle, and the field every pseudo-step of the
+reinitialisation leaves. What it buys is the meaning of the shares `material_field`
+reads, since a level set states the fraction of a point its phase holds: a node at -0.57
+hands that share of the phase to the background, and one at 1.58 compresses every share
+by 1/1.58, so the viscosity, and the heating were it nonzero, follows the excursion
+rather than the phase. It cannot bound the temperature, which it never reads: the energy
+equation carries no such option and sees the level set only through the viscosity and
+the heating, so the limiter is no lever on energy conservation. Nor can it remove drift
+that has reached a cell mean, which it preserves by construction. Its cost is nothing
+where the transport resolves the interface and 8.8 points of L1 on the vortex, where it
+does not.
 
 The ratio of the thickness to the cell governs the flux form, and the default sits on
 the wrong side of it. `interface_thickness` states `0.35 h` to keep materials
@@ -233,19 +264,21 @@ ratio of four costs about sixty-four times a run of ratio one, which the vortex 
 as twenty-five steps in thirteen minutes at a ratio of two, seven hours for a period,
 against half an hour at one.
 
-What is left, in the order worth taking it. Measure the disk for the flux forms, the one
-benchmark where they are expected to compete and where conservation is the difference
-worth stating. Decide the target: the subduction case reinitialises every third step
-with `parameswaran` on a thickness of `0.35 h`, which is the flux form's worst regime,
-so either `scale` rises or `scls_dg` stays a research variant. If it is pursued, treat
-the diffusion implicitly before further benchmarks, which removes the `h^-2` in the
-sweeps and the `h^-1` in the steps together. Then the Rayleigh-Taylor case to t 1000,
-two to four hours of a core, for whichever survive. Two facts about the harness belong
-with these: the diagnostics measure only on multiples of the cadence, so a run whose
-step count misses one states no final error, and the transport needs the step the
-smallest cell admits, since the reaction form states `DIVERGED_FUNCTION_NANORINF` at a
-step of `0.8` on the disk where `0.4` holds it. Runs go concurrently, one core each:
-four ranks state 1.2 times the throughput of one on ten thousand cells.
+What is left, in the order worth taking it. Decide the target. `parameswaran` stands for
+now, and the drift it states on the case, 6.7 % of the weak layer over 40.4 Myr, is what
+a replacement has to beat; `scls_dg` is the candidate if the thickness ratio rises,
+which `scale` states directly and the mesh cannot, and, beyond that, if the diffusion is
+treated implicitly, which removes the `h^-2` in the sweeps and the `h^-1` in the steps
+together. The limiter is the cheap experiment beside that decision, since it bounds the
+excursions without changing the formulation. Measure the disk for the flux forms, the
+one benchmark where they are expected to compete and where conservation is the
+difference worth stating. Then the Rayleigh-Taylor case to t 1000, two to four hours of
+a core, for whichever survive. Two facts about the harness belong with these: the
+diagnostics measure only on multiples of the cadence, so a run whose step count misses
+one states no final error, and the transport needs the step the smallest cell admits,
+since the reaction form states `DIVERGED_FUNCTION_NANORINF` at a step of `0.8` on the
+disk where `0.4` holds it. Runs go concurrently, one core each: four ranks state 1.2
+times the throughput of one on ten thousand cells.
 
 ## Resolved
 
@@ -321,12 +354,31 @@ entries below keep only what decides whether a finding can be reopened.
     `target_complexity`, tag sharpness, ring order, dict-order coupling, a dead `adapt`
     kwarg, the Gadi crash, multiple level sets, the continental geotherm, and the
     smoothing overshoot.
+- **Deformation mechanism** — a tag names a category rather than a quantity, and the
+  continuous space the case built its rheological fields in averages the tags of the
+  cells that share a vertex: `production/` carries a non-integer tag at 1.7 to 2.2 % of
+  its output nodes from frame to frame, values that name no mechanism, where a cell-wise
+  space states one tag per cell and no such value (`production_new/` reads none). At the
+  cap the tag then named the mechanism the clip overrode, since the viscosity and the
+  bound it is compared against are both geometric blends, and a value at a bound lands a
+  few units in the last place either side of it: 4,278 of the 41,006 cells at the cap in
+  frame 91 of `production_new/` read as Peierls, diffusion, or dislocation, every one of
+  them within 2.1e-14 relative of the cap, and the count grows with the capped region
+  from 1,112 in the first frame. `rheology.BOUND_TOLERANCE` reads each bound within
+  1e-12 of itself, which the frames of that run predate. What remains is a cell whose
+  centre sits below the cap while a vertex reaches it, the difference between a
+  continuous viscosity and a cell-wise tag rather than a defect: 5,665 cells in that
+  frame, 48 of them with a centre within 1 % of the cap.
 - **Diagnostics** — the framework's reductions and measures replace the hand-written
   allreduces, matching them exactly on the temperature, viscosity, velocity, and phase
   integrals. The log labels the wall time per step, reports the peak RSS per rank and
-  per job, and carries the trench position and its retreat since the first frame.
-  Trench figures derived with the last-crossing rule read the tongue rather than the
-  outcrop, so they need re-deriving wherever they are quoted.
+  per job, and carries the trench position and its retreat since the first frame. The
+  trench is reported twice, from the outcrop of the weak-layer level set and from the
+  convergence of the surface velocity, both stated by `trench.py` from a boundary
+  profile alone, and the last-crossing rule that read the buried tongue is gone, so
+  figures derived with it need re-deriving wherever they are quoted. The outcrop sits at
+  the initial 4000 km in the first frame of `production_new/`, and by frame 101 the two
+  estimates read 3403 km and 3429 km, within 30 km of one another.
 - **Case structure and review** — the MUMPS integers moved to
   `parameters.mumps_options`, every reduction uses `self.comm`, and the memory probe
   became a subclass that inherits everything and adds only its two hooks. The base class
