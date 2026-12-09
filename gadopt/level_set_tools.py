@@ -890,13 +890,25 @@ class LevelSetSolver(SolverConfigurationMixin):
         interface thickness, so a pseudo-time step stated in the units of the domain
         diverges: the step follows the thickness, and 0.05 is the largest fraction of it
         over which the band of a circle holds its width in the tests. The diffusion
-        bounds the step more tightly the smaller the cell, since it admits
-        `h^2 / (2 kappa epsilon)` for the constant `kappa` of the inverse inequality a
-        polynomial of this degree states, and a quarter of that holds on an adapted
-        mesh, whose smallest cell states the step the whole mesh takes. The step is the
-        smaller of the two, and `steps` the number of them that covers the `0.05
-        epsilon` of pseudo-time the formulation integrates per call, so a mesh refined
-        under the interface costs sweeps in proportion.
+        bounds the step far more tightly the smaller the cell, since an explicit step
+        for it admits `h^2 / (8 kappa epsilon)` for the constant `kappa` of the inverse
+        inequality a polynomial of this degree states. The `h` of that bound is the
+        width of a cell rather than its diameter, which is what `mesh.cell_sizes` holds
+        and what this step read before: the diameter overstates the width by the square
+        root of the geometric dimension on the right triangles of a structured mesh, and
+        by more on a sliver, so the bound it stated sat above the admissible one and a
+        band of `epsilon = h` overflowed within ten calls of the benchmarks, which are
+        the runs the flux form is wanted for. `interface_thickness` divides the same
+        diameter by the same factor to state a minimum edge length.
+
+        A step at that bound is not enough either. `kappa` is stated at twice the value
+        the inequality alone carries, because a step at the bound leaves the band with
+        an undershoot of a few thousandths in the tests, where half of it holds the band
+        to rounding. The step is the smaller of the bound and the `0.05 epsilon` of
+        pseudo-time the formulation integrates per call, and `steps` the number of them
+        that covers it, so a mesh refined under the interface costs sweeps in
+        proportion: `14.4 (epsilon / h)^2` of them at degree one, and
+        `28.8 (epsilon / h)^2` at degree two.
 
         The mesh states both, so an adaptation states them again: the step follows the
         cells the solve runs on rather than the cells it started from.
@@ -906,11 +918,15 @@ class LevelSetSolver(SolverConfigurationMixin):
             thickness = self.mesh.comm.allreduce(thickness.dat.data.min(), MPI.MIN)
         thickness = float(thickness)
         total = 0.05 * thickness
+        # The width of a cell, which the diameter overstates: `interface_thickness`
+        # divides it by the same factor to state a minimum edge length
+        aspect = np.sqrt(self.mesh.geometric_dimension)
         smallest = self.mesh.comm.allreduce(
-            self.mesh.cell_sizes.dat.data_ro.min(), MPI.MIN
+            (self.mesh.cell_sizes.dat.data_ro / aspect).min(), MPI.MIN
         )
-        # The constant of the inverse inequality a polynomial of this degree states
-        kappa = 3.0 * (self.degree() + 1) * (self.degree() + 2)
+        # The constant of the inverse inequality a polynomial of this degree states,
+        # doubled for the margin the explicit step needs inside it
+        kappa = 6.0 * (self.degree() + 1) * (self.degree() + 2)
         self.reini_kwargs["timestep"] = min(
             total, smallest**2 / (8.0 * kappa * thickness)
         )

@@ -253,32 +253,78 @@ that has reached a cell mean, which it preserves by construction. Its cost is no
 where the transport resolves the interface and 8.8 points of L1 on the vortex, where it
 does not.
 
-The ratio of the thickness to the cell governs the flux form, and the default sits on
-the wrong side of it. `interface_thickness` states `0.35 h` to keep materials
-immiscible, a constraint about material fields rather than about holding a profile; the
-flux form wants the thickness at or above the cell. Lowering `h_min` cannot raise the
-ratio while the thickness follows the mesh, since it states `0.35` of whatever the mesh
-holds and has no fixed point below; `scale` states it directly. Sweeps per call follow
-`14.4 (epsilon / h)^2` and the advection steps follow the inverse of the cell, so a
-ratio of four costs about sixty-four times a run of ratio one, which the vortex states
+The ratio of the thickness to the cell governs what the flux form costs, and the two
+benches disagree about which ratio it wants. `interface_thickness` states `0.35 h` to
+keep materials immiscible, a constraint about material fields rather than about holding
+a profile, and the flux form holds a band at that thickness: both benches favour it
+there. It holds one at the cell as well, and the vortex prefers the thinner, 14.86 %
+against 32.65 %, where a thickness of `2 h` states 61.96 %. Lowering `h_min` cannot
+raise the ratio while the thickness follows the mesh, since it states `0.35` of whatever
+the mesh holds and has no fixed point below; `scale` states it directly. Sweeps per call
+follow `14.4 (epsilon / h)^2` and the advection steps follow the inverse of the cell, so
+a ratio of four costs about sixty-four times a run of ratio one, which the vortex states
 as twenty-five steps in thirteen minutes at a ratio of two, seven hours for a period,
 against half an hour at one.
 
-What is left, in the order worth taking it. Decide the target. `parameswaran` stands for
-now, and the drift it states on the case, 6.7 % of the weak layer over 40.4 Myr, is what
-a replacement has to beat; `scls_dg` is the candidate if the thickness ratio rises,
-which `scale` states directly and the mesh cannot, and, beyond that, if the diffusion is
-treated implicitly, which removes the `h^-2` in the sweeps and the `h^-1` in the steps
-together. The limiter is the cheap experiment beside that decision, since it bounds the
-excursions without changing the formulation. Measure the disk for the flux forms, the
-one benchmark where they are expected to compete and where conservation is the
-difference worth stating. Then the Rayleigh-Taylor case to t 1000, two to four hours of
-a core, for whichever survive. Two facts about the harness belong with these: the
-diagnostics measure only on multiples of the cadence, so a run whose step count misses
-one states no final error, and the transport needs the step the smallest cell admits,
-since the reaction form states `DIVERGED_FUNCTION_NANORINF` at a step of `0.8` on the
-disk where `0.4` holds it. Runs go concurrently, one core each: four ranks state 1.2
-times the throughput of one on ten thousand cells.
+The flux form was unstable, and the pseudo-step was why. It read `mesh.cell_sizes`, the
+diameter of a cell, where the inverse inequality reads its width: on the right triangles
+of a structured mesh the diameter overstates the width by the square root of two, and
+the squared length the step states by four. At `kappa` three times `(k + 1)(k + 2)` the
+default therefore sat above the admissible step, and a band of `epsilon = h` overflowed
+within ten calls of a reinitialisation alone, the area doubling in the first and the
+range reaching 1e26 by the eighth, while `epsilon = 0.35 h` held. The instability
+survived every compressive flux, `rusanov` included, and survived the removal of the
+compressive term altogether, so what diverged was the diffusion and the interior
+penalty, not the sharpening. At a tenth of the step, over the same pseudo-time, the band
+held to rounding. The step is now stated from the width, which `interface_thickness`
+reaches by the same division, and `kappa` is six times `(k + 1)(k + 2)`, twice the value
+the module carried, because a step at the previous constant left the band with an
+undershoot of a few thousandths where half of it holds the band to rounding. The cost
+follows the bound: `28.8 (epsilon / h)^2` sweeps per call at degree two, twice the count
+at degree one, so the case's `0.35 h` costs two sweeps per call where it cost one, and a
+thickness at the cell costs fifteen.
+
+| Case, thickness | Reaction | Flux form | Best flux form |
+| --- | --- | --- | --- |
+| Vortex, `0.35 h` | 18.22 % | 14.86 % | 14.86 % |
+| Vortex, `h` | 29.68 % | 32.65 % | 32.65 % |
+| Disk, `0.35 h` | 8.37 % | 7.35 % | 7.35 % |
+| Disk, `h` | 3.45 % | 7.32 % | 3.00 % |
+
+The bench is a uniform 64 by 64 mesh, a level set of degree one, a Courant number of
+0.5, a reinitialisation at every step, and the relative L1 against the profile the case
+starts from, over one period of each flow. The area states where the two part company:
+the flux form holds it to rounding in all four rows, where the reaction form drifts from
+0.61 to 1.47 %. At the thickness the case runs the flux form leads on both benches. At
+`epsilon = h` it leads on the disk, where three steps between reinitialisations state
+3.00 % and two pseudo-steps per call 3.32 % against the 3.45 % the reaction form states,
+and trails on the vortex, where two pseudo-steps per call state 37.34 % and forty-five
+state 41.06 %, so the setting is not what decides it: that bench measures a thin profile
+against the smearing the transport states, and the area the reaction form gains, not the
+sharpening it applies, is what buys it the difference. A thicker interface is worse
+there still, 61.96 % at `2 h`, where the profile the flux form holds never reaches the
+peak the case states, 0.771 against 1.
+
+What is left, in the order worth taking it. Decide the target, now that both benches
+favour the flux form at the thickness the case runs; the drift `parameswaran` states on
+the case, 6.7 % of the weak layer over 40.4 Myr, is what a replacement has to beat, and
+re-running the case on `scls_dg` is the measurement that decides it, at two sweeps per
+call where it cost one. The vortex at `epsilon = h` is the one bench that still favours
+the reaction form, and curvature is the reason to expect it: the compressive flux states
+a transport, so an interface curved on the scale of the thickness moves at a rate the
+reaction form does not reproduce, which is the role the filtered `m` of Shervani-Tabar
+and Vasilyev plays and which this module dropped. Restoring it is the one change worth
+trying there, and it is worth trying again now that the step no longer overflows, since
+the measurements that rejected it were taken above the step the diffusion admits. Beyond
+that, the diffusion treated implicitly removes the `h^-2` in the sweeps and the `h^-1`
+in the steps together. The limiter is the cheap experiment beside that decision, since
+it bounds the excursions without changing the formulation. Then the Rayleigh-Taylor case
+to t 1000, two to four hours of a core. Two facts about the harness belong with these:
+the diagnostics measure only on multiples of the cadence, so a run whose step count
+misses one states no final error, and the transport needs the step the smallest cell
+admits, since the reaction form states `DIVERGED_FUNCTION_NANORINF` at a step of `0.8`
+on the disk where `0.4` holds it. Runs go concurrently, one core each: four ranks state
+1.2 times the throughput of one on ten thousand cells.
 
 ## Resolved
 
