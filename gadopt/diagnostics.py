@@ -114,10 +114,10 @@ class InstanceCacheMixin:
                         "cache": {},
                         "funcs": defaultdict(set),
                         "object_state": defaultdict(lambda: defaultdict(lambda: -1)),
-                        "check_funcs": set(),
+                        "check_funcs": defaultdict(set),
                     }
                 if input_funcs is not None:
-                    self._ts_cache["check_funcs"] |= set(
+                    self._ts_cache["check_funcs"][diag_func] |= set(
                         (input_funcs,) if isinstance(input_funcs, str) else input_funcs
                     )
                 key = _make_key((diag_func, args), kwargs, typed=False)
@@ -136,7 +136,7 @@ class InstanceCacheMixin:
                             self._ts_cache["funcs"][key] |= extract_functions(arg)
                     # Add any functions that were specified in the arguments to the
                     # decorator factory
-                    for f in self._ts_cache["check_funcs"]:
+                    for f in self._ts_cache["check_funcs"][diag_func]:
                         if hasattr(self, f):
                             func = getattr(self, f)
                         else:
