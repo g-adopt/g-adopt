@@ -354,21 +354,22 @@ entries below keep only what decides whether a finding can be reopened.
     `target_complexity`, tag sharpness, ring order, dict-order coupling, a dead `adapt`
     kwarg, the Gadi crash, multiple level sets, the continental geotherm, and the
     smoothing overshoot.
-- **Deformation mechanism** — a tag names a category rather than a quantity, and the
-  continuous space the case built its rheological fields in averages the tags of the
-  cells that share a vertex: `production/` carries a non-integer tag at 1.7 to 2.2 % of
-  its output nodes from frame to frame, values that name no mechanism, where a cell-wise
-  space states one tag per cell and no such value (`production_new/` reads none). At the
-  cap the tag then named the mechanism the clip overrode, since the viscosity and the
-  bound it is compared against are both geometric blends, and a value at a bound lands a
-  few units in the last place either side of it: 4,278 of the 41,006 cells at the cap in
-  frame 91 of `production_new/` read as Peierls, diffusion, or dislocation, every one of
-  them within 2.1e-14 relative of the cap, and the count grows with the capped region
-  from 1,112 in the first frame. `rheology.BOUND_TOLERANCE` reads each bound within
-  1e-12 of itself, which the frames of that run predate. What remains is a cell whose
-  centre sits below the cap while a vertex reaches it, the difference between a
-  continuous viscosity and a cell-wise tag rather than a defect: 5,665 cells in that
-  frame, 48 of them with a centre within 1 % of the cap.
+- **Deformation mechanism** — a tag names a category rather than a quantity, and a
+  continuous field is read between its vertices in a file whose triangles the writer
+  states at the degree of the highest field, the velocity: `production/` carries a
+  non-integer tag at 1.7 to 2.2 % of its output nodes from frame to frame, the
+  interpolation of two tags that names no mechanism, where a cell-wise space states one
+  tag per cell and no such value (`production_new/` reads none). At the cap the tag then
+  named the mechanism the clip overrode, since the viscosity and the bound it is
+  compared against are both geometric blends, and a value at a bound lands a few units
+  in the last place either side of it: 4,278 of the 41,006 cells at the cap in frame 91
+  of `production_new/` read as Peierls, diffusion, or dislocation, every one of them
+  within 2.1e-14 relative of the cap, and the count grows with the capped region from
+  1,112 in the first frame. `rheology.BOUND_TOLERANCE` reads each bound within 1e-12 of
+  itself, which the frames of that run predate. What remains is a cell whose centre sits
+  below the cap while a vertex reaches it, the difference between a continuous viscosity
+  and a cell-wise tag rather than a defect: 5,665 cells in that frame, 48 of them with a
+  centre within 1 % of the cap.
 - **Diagnostics** — the framework's reductions and measures replace the hand-written
   allreduces, matching them exactly on the temperature, viscosity, velocity, and phase
   integrals. The log labels the wall time per step, reports the peak RSS per rank and

@@ -356,13 +356,12 @@ def_mech_tags = {
     "maximum": 5,
 }
 
-# Fields whose values are categories rather than quantities. Interpolated into a
-# continuous space, two neighbouring tags average at the vertex they share and read as a
-# third, which names a mechanism that governs neither cell, and interpolated from a
-# discontinuous space of degree one into the higher-degree space the output states them
-# in, a tag runs outside the range of the tags beside it. Each of these takes the
-# discontinuous space of degree zero instead, where a cell holds its own tag alone and
-# that tag is the one the output states
+# Fields whose values are categories rather than quantities. The output states its
+# triangles at the degree of the highest field in the file, the velocity being of degree
+# two, so a continuous tag is read between its vertices, where the tags either side of
+# it interpolate into one that names no mechanism. Each of these takes the discontinuous
+# space of degree zero instead, where a cell holds one tag and every point the output
+# states it at carries that tag
 discrete_fields = ("Deformation mechanism",)
 
 # Adaptivity
