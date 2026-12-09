@@ -1,26 +1,13 @@
-"""Regression tests for the gravity flux on weakly imposed Dirichlet head boundaries.
+"""Test the gravity contribution to weak Dirichlet boundary conditions.
 
-The total flux is ``K grad(h + z)``, but ``scalar_equation.diffusion_term`` builds
-its Nitsche consistency term from ``h`` alone, so ``richards_gravity_term`` has to
-contribute the ``K grad(z).n`` half on any boundary carrying a weak Dirichlet head.
-Omitting it leaves a spurious ``+int K grad(z).n v ds`` in the residual -- exactly
-the free-drainage flux that should be crossing that boundary -- and the scheme is
-inconsistent there.
+For a hydrostatic solution, h = C - z, the hydraulic potential h + z is
+constant and the total flux vanishes. This solution can be represented
+exactly in DQ1 and DQ2. With compatible boundary conditions, the
+diffusion and gravity contributions should cancel, giving a zero residual.
 
-Hydrostatic equilibrium is the guard. With ``h = C - z`` the total potential is
-constant, so ``q = -K grad(h + z) = 0`` identically and this is an exact steady
-solution for *any* soil curve, with no reference data and no special functions
-needed. A consistent scheme must return a zero residual at that field, and a
-steady solve started from it must stay there.
-
-Two controls run alongside: an unspecified (natural) boundary and ``flux = 0``.
-Both are already correct without any gravity boundary term -- for them, carrying
-none is precisely the right natural condition ``q.n = 0`` -- so they guard against
-a "fix" that adds the term unconditionally on every boundary.
-
-Continuous spaces are not covered here: ``RichardsSolver`` imposes a head boundary
-on them with a strong ``DirichletBC``, so no weak boundary term is generated and
-none is needed. The boundary rows never see the residual.
+These tests verify that the gravity and diffusion boundary contributions
+cancel on weak Dirichlet boundaries, without introducing additional flux
+on natural or zero-flux boundaries.
 """
 import numpy as np
 import pytest
