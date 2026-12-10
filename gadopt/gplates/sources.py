@@ -187,9 +187,6 @@ class PointCloudSource(Source):
         producer: gtrack source satisfying the ``AgeCloudSource`` protocol.
         gplates_connector: Plate-model time mapping and maximum age.
         comm: MPI communicator for the source broadcast.
-
-    Raises:
-        TypeError: If the producer does not satisfy the protocol.
     """
 
     def __init__(
@@ -199,13 +196,6 @@ class PointCloudSource(Source):
         *,
         comm: MPI.Comm = MPI.COMM_WORLD,
     ):
-        # Check the protocol on all ranks before collective work starts.
-        if not isinstance(producer, AgeCloudSource):
-            raise TypeError(
-                "producer must satisfy the gtrack AgeCloudSource protocol "
-                "(provides, monotonic_backward, at_age, validate_age); got "
-                f"{type(producer).__name__}."
-            )
         self.producer = producer
         self.gplates_connector = gplates_connector
         self.comm = comm

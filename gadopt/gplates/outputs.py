@@ -92,18 +92,6 @@ class MeshConfig:
             raise ValueError(f"depth_scale must be positive, got {self.depth_scale}")
 
 
-def _require_positive(name: str, value: float) -> None:
-    """Raise a ``ValueError`` naming the parameter if ``value`` is not positive."""
-    if value <= 0:
-        raise ValueError(f"{name} must be positive, got {value}")
-
-
-def _require_non_negative(name: str, value: float) -> None:
-    """Raise a ``ValueError`` naming the parameter if ``value`` is negative."""
-    if value < 0:
-        raise ValueError(f"{name} must be non-negative, got {value}")
-
-
 def ocean_erf_normalized(
     depth_m: npt.ArrayLike,
     z_lab_m: npt.ArrayLike,
@@ -398,7 +386,8 @@ class RadialQuinticTransition(RadialTransition):
     """
 
     def __init__(self, base_transition_width_km: float = 10.0):
-        _require_positive("base_transition_width_km", base_transition_width_km)
+        if base_transition_width_km <= 0:
+            raise ValueError(f"base_transition_width_km must be positive, got {base_transition_width_km}")
         self.base_transition_width_km = base_transition_width_km
 
     def step(
@@ -428,7 +417,8 @@ class FixedBaseDepth(BaseDepth):
     requires = frozenset()
 
     def __init__(self, fixed_base_depth_km: float):
-        _require_positive("fixed_base_depth_km", fixed_base_depth_km)
+        if fixed_base_depth_km <= 0:
+            raise ValueError(f"fixed_base_depth_km must be positive, got {fixed_base_depth_km}")
         self.fixed_base_depth_km = fixed_base_depth_km
 
     def base_r(
@@ -454,7 +444,8 @@ class InterpolatedBaseDepth(BaseDepth):
     requires = frozenset({"thickness"})
 
     def __init__(self, fallback_thickness_km: float = FALLBACK_THICKNESS_KM):
-        _require_non_negative("fallback_thickness_km", fallback_thickness_km)
+        if fallback_thickness_km < 0:
+            raise ValueError(f"fallback_thickness_km must be non-negative, got {fallback_thickness_km}")
         self.fallback_thickness_km = fallback_thickness_km
 
     def base_r(
@@ -743,9 +734,12 @@ class HalfSpaceCoolingGeotherm(OutputStrategy):
         fallback_age_myr: float = 500.0,
         geotherm: Callable | None = None,
     ):
-        _require_positive("thermal_diffusivity_m2_per_s", thermal_diffusivity_m2_per_s)
-        _require_non_negative("fallback_thickness_km", fallback_thickness_km)
-        _require_positive("fallback_age_myr", fallback_age_myr)
+        if thermal_diffusivity_m2_per_s <= 0:
+            raise ValueError(f"thermal_diffusivity_m2_per_s must be positive, got {thermal_diffusivity_m2_per_s}")
+        if fallback_thickness_km < 0:
+            raise ValueError(f"fallback_thickness_km must be non-negative, got {fallback_thickness_km}")
+        if fallback_age_myr <= 0:
+            raise ValueError(f"fallback_age_myr must be positive, got {fallback_age_myr}")
         self.thermal_diffusivity_m2_per_s = thermal_diffusivity_m2_per_s
         self.fallback_thickness_km = fallback_thickness_km
         self.fallback_age_myr = fallback_age_myr
@@ -799,7 +793,8 @@ class LinearGeotherm(OutputStrategy):
         fallback_thickness_km: float = FALLBACK_THICKNESS_KM,
         geotherm: Callable | None = None,
     ):
-        _require_non_negative("fallback_thickness_km", fallback_thickness_km)
+        if fallback_thickness_km < 0:
+            raise ValueError(f"fallback_thickness_km must be non-negative, got {fallback_thickness_km}")
         self.fallback_thickness_km = fallback_thickness_km
         self._geotherm = geotherm or continental_linear
 

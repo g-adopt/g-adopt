@@ -38,7 +38,6 @@ from gadopt import ParameterLog
 from gadopt.gplates import (
     GplatesScalarFunction,
     LithosphereConnectorFactory,
-    PlateModelFiles,
     PointCloudSource,
     PolygonConnectorFactory,
     ensure_reconstruction,
@@ -119,14 +118,18 @@ def make_mesh():
     return mesh
 
 
-def make_producer(source, plate_model, plate_files):
-    """Return the gtrack producer for one source name."""
+def make_producer(source, plate_model, files):
+    """Return the gtrack producer for one source name.
+
+    Args:
+      files: Reconstruction file paths from ``ensure_reconstruction``.
+    """
     if source == "lithosphere":
         return LithosphereCloudSource(
             rotation_files=plate_model.rotation_filenames,
             topology_files=plate_model.topology_filenames,
-            continental_polygons=plate_files.continental_polygons,
-            static_polygons=plate_files.static_polygons,
+            continental_polygons=files["continental_polygons"],
+            static_polygons=files["static_polygons"],
             continental_data=load_continental_data(),
             oceanic_thickness_from_age=half_space_cooling,
             plate_model_max_age_ma=OLDEST_AGE,
@@ -144,7 +147,7 @@ def make_producer(source, plate_model, plate_files):
         rotation_files=plate_model.rotation_filenames,
         topology_files=plate_model.topology_filenames,
         polygons=str(CRATON_SHAPEFILE),
-        static_polygons=plate_files.static_polygons,
+        static_polygons=files["static_polygons"],
         # A scalar thickness, so scalar_input_point_count sets the number of
         # seed points inside the polygons.
         thickness_data=200.0,
@@ -180,18 +183,13 @@ def run(source, mesh):
         topology_filenames=files["topology_filenames"],
         oldest_age=OLDEST_AGE,
     )
-    plate_files = PlateModelFiles(
-        continental_polygons=files.get("continental_polygons"),
-        static_polygons=files.get("static_polygons"),
-    )
-
     factory_class = {
         "lithosphere": LithosphereConnectorFactory,
         "polygon": PolygonConnectorFactory,
     }[source]
     factory = factory_class()
     factory.source = PointCloudSource(
-        make_producer(source, plate_model, plate_files), plate_model
+        make_producer(source, plate_model, files), plate_model
     )
     factory.create_indicator_output()
     factory.create_geotherm_output()

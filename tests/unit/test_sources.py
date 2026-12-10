@@ -48,11 +48,10 @@ def _source(provides=("thickness", "age"), monotonic_backward=False,
     xyz *= 6.371e6 / np.linalg.norm(xyz, axis=1, keepdims=True)
     channels = {name: rng.uniform(1.0, 2.0, size=len(xyz)) for name in provides}
 
-    # spec=AgeCloudSource lets the Mock pass the isinstance check in
-    # PointCloudSource. Both protocol attributes must be set explicitly: with a
-    # spec, an unset ``provides`` raises AttributeError, and an unset
-    # ``monotonic_backward`` returns a child Mock, which is truthy and would
-    # switch on the forward-only age check.
+    # Both protocol attributes must be set explicitly: with a spec, an unset
+    # ``provides`` raises AttributeError, and an unset ``monotonic_backward``
+    # returns a child Mock, which is truthy and would switch on the
+    # forward-only age check.
     producer = Mock(spec=AgeCloudSource)
     producer.provides = frozenset(provides)
     producer.monotonic_backward = monotonic_backward

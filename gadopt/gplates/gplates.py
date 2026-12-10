@@ -1,5 +1,4 @@
 import warnings
-from dataclasses import dataclass
 
 import firedrake as fd
 import numpy as np
@@ -19,7 +18,6 @@ __all__ = [
     "ensure_reconstruction",
     "GplatesVelocityFunction",
     "GplatesScalarFunction",
-    "PlateModelFiles",
     "pyGplatesConnector",
 ]
 
@@ -268,21 +266,6 @@ class GplatesVelocityFunction(GPlatesFunctionalityMixin, SolverConfigurationMixi
         r = GplatesVelocityFunction(self.function_space())
         r.assign(self + other)
         return r
-
-
-@dataclass
-class PlateModelFiles:
-    """Plate-model polygon file paths for the indicator/geotherm sources.
-
-    Owned by the user and passed to a gtrack producer (a LithosphereCloudSource
-    or PolygonIndicatorSource) wrapped in a PointCloudSource. These files drive
-    the continental filtering and plate-id assignment the producer needs; they
-    are not used by the velocity reconstruction, so they live here rather than
-    on pyGplatesConnector.
-    """
-
-    continental_polygons: str | list[str] | None = None
-    static_polygons: str | list[str] | None = None
 
 
 class pyGplatesConnector(object):
