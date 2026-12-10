@@ -2,8 +2,8 @@
 
 Classes in this file are responsible for providing a `geometry` method that
 calculates interpolation weights. The return value from `geometry` must also
-carry the mask ``outside_source_range``, True for target nodes whose
-nearest source point is further away than 
+carry the mask ``outside_source_range``, True for target nodes whose nearest
+source point is further away than
 ``InterpolationConfig.max_source_separation_rad``. That mask is how a bounded
 source, a continental polygon for example, tells an output to use its fallback.
 """

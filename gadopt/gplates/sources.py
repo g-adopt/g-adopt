@@ -1,16 +1,11 @@
 """Adapt gtrack source points and channels for G-ADOPT connectors.
 
-A Source owns the stateful gtrack machinery and answers one question: where do
-the source points live at geological age X, and what properties do they carry
-there? What to do with those arrays is the other half of the split, and belongs
-to ``gadopt.gplates.outputs``.
+A Source provides the positions of the source points at a geological age and
+the channels that those points carry. ``gadopt.gplates.outputs`` turns these
+arrays into fields.
 
-
-``prepare`` is collective across ``comm``. The producer runs on rank zero only
-and the result is broadcast, which keeps one copy of the gtrack state in the
-job and keeps every rank in step. The producer's own age check runs on rank
-zero as well and raises there; as elsewhere in G-ADOPT, the exception is not
-caught or broadcast, and the job is expected to end.
+``prepare`` is collective across ``comm``: the producer runs on rank zero and
+every rank receives the result.
 """
 
 

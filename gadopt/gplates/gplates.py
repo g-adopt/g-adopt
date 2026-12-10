@@ -746,9 +746,9 @@ class GplatesScalarFunction(fd.Function):
         Does nothing when the requested age is within ``delta_t`` of the age
         this function was last updated at. That skips the collective cache
         check in the connector, and no new block goes on the tape.
-        
+
         Args:
-          ndtime: Current simulation time
+            ndtime: Non-dimensional model time.
         """
         connector = self.indicator_connector
         age = connector.ndtime2age(ndtime)

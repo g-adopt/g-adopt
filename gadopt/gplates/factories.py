@@ -1,12 +1,13 @@
 """Create source, indicator, and geotherm connectors.
 
 High-level classes that manage creation of and updates to data sources shared
-by indicators and geotherms. ``ConnectorFactory`` is the general form: give it the
-classes to utilise when creating objects, or assign externally created objects directly.
-``LithosphereConnectorFactory`` and ``PolygonConnectorFactory`` are presets that
-fix those classes for the global and bounded cases. The ``create_*`` methods forward
-their arguments to those classes, which hold the defaults. Once initialised or assigned,
-the factory objects will refuse reassignment.
+by indicators and geotherms. ``ConnectorFactory`` is the general form: give it
+the classes to utilise when creating objects, or assign externally created
+objects directly. ``LithosphereConnectorFactory`` and
+``PolygonConnectorFactory`` are presets that fix those classes for the global
+and bounded cases. The ``create_*`` methods forward their arguments to those
+classes, which hold the defaults. Once initialised or assigned, the factory
+objects will refuse reassignment.
 """
 
 import inspect
