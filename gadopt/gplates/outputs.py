@@ -1,22 +1,12 @@
 """Create scalar fields from interpolated source channels.
 
-An output answers the second half of the question a Source cannot: given
-interpolated arrays at the target nodes, what scalar field do we actually want
-there? Sources say where the points are and what they carry; outputs turn that
-into a lithosphere indicator, a geotherm, or a membership field. See
-``gadopt.gplates.sources`` for the other half of the split.
-
-The indicators are deliberately not written as one class per layer type. Every
-one of them is the same product of three independent choices -- how the field
-falls off in radius, where its base sits, and how strongly it acts laterally --
-so ``LayerIndicator`` composes those three strategies and the concrete classes
-(``GlobalLayerIndicator``, ``BoundedLayerIndicator``) are thin presets over it.
-A new layer type is usually a new combination, not new code.
-
-Each output declares the source channels it reads in ``requires``, which the
-connector checks against the source's ``provides`` when the two are wired
-together. That turns a mismatched pairing into an error at construction time
-rather than a ``KeyError`` deep inside ``compute`` on the first timestep.
+An output turns the source channels interpolated onto the target nodes into a
+field: a lithosphere indicator, a geotherm, or a membership field.
+``LayerIndicator`` composes three strategies, the radial transition, the base
+depth and the lateral weight, and ``GlobalLayerIndicator`` and
+``BoundedLayerIndicator`` are presets over it. Each output declares the source
+channels it reads in ``requires``, and the connector checks them against the
+source's ``provides`` when the two are paired.
 """
 
 
