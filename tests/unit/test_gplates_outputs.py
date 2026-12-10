@@ -71,6 +71,9 @@ def test_ocean_erf_normalized_values():
     age_myr = Z_LAB_M ** 2 / (4 * KAPPA_M2_PER_S) / SECONDS_PER_MYR
     np.testing.assert_allclose(T(Z_LAB_M / 2, age_myr), erf(0.5) / erf(1.0), rtol=1e-12)
     np.testing.assert_allclose(T(Z_LAB_M / 4, age_myr), erf(0.25) / erf(1.0), rtol=1e-12)
+    # erf(50 km / a) / erf(100 km / a) with a = 2 * sqrt(1e-6 m^2/s * 80 Myr) and
+    # 365-day years.
+    np.testing.assert_allclose(T(50e3, 80.0), 0.6166712547762864, rtol=1e-9)
     # At 1e5 Myr the cooling length is about 35 z_lab, and erf is linear for
     # small arguments, so the profile is z / z_lab to about 2e-4.
     np.testing.assert_allclose(T(Z_LAB_M / 2, 1e5), 0.5, rtol=1e-3)
