@@ -12,6 +12,7 @@ from ..solver_options_manager import SolverConfigurationMixin
 from ..utility import DEBUG, INFO, InteriorBC, is_continuous, log, log_level
 from .connectors import ScalarFieldConnector
 from .gplatesfiles import ensure_reconstruction
+from .outputs import SECONDS_PER_MYR
 
 
 __all__ = [
@@ -275,7 +276,7 @@ class pyGplatesConnector(object):
     # t [year] X yrs2sec = t [sec]
     yrs2sec = 365 * 24 * 60 * 60
     #   t [Myrs] X myrs2sec = t[sec]
-    myrs2sec = 1e6*yrs2sec
+    myrs2sec = SECONDS_PER_MYR
     #   L [cm] X cm2m = L [m]
     cm2m = 1e-2
     # minimum distance, bellow which we do not interpolate

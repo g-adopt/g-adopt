@@ -3,8 +3,7 @@
 `gplates_connectors.py` runs under `doit run_case` and writes the reduced
 indicator and geotherm fields of each step to a `.dat` file. This file compares
 those numbers with the serial reference of the same producer in
-`expected.pkl`. It also compares the two-rank step with the serial step of the
-same run, which must agree to round-off.
+`expected.pkl`. The two-rank step is compared with the same serial reference.
 
 To rebuild the reference, run the serial steps and then `generate_expected.py`.
 """
@@ -14,12 +13,17 @@ from pathlib import Path
 import pandas as pd
 import pytest
 
-from .meta import RUNS
-
 CASE_DIR = Path(__file__).parent
 
-INTEGRAL_RTOL = 1e-3
+# Step name: (producer, cores). The test compares every step with the serial
+# reference of its producer.
+RUNS = {
+    "lithosphere": ("lithosphere", 1),
+    "polygon": ("polygon", 1),
+    "lithosphere-np2": ("lithosphere", 2),
+}
 
+INTEGRAL_RTOL = 1e-6
 INTEGRAL_ATOL = 1e-9
 
 # The minimum and maximum lie between 0 and 1 and are almost all exactly 0 or
@@ -27,11 +31,6 @@ INTEGRAL_ATOL = 1e-9
 # one minus the largest membership, and the Gaussian average does not always
 # give a membership of exactly 1.
 EXTREMA_ATOL = 1e-5
-
-# The two-rank and serial steps run on the same machine and receive the same
-# broadcast point cloud. Only the order of the sums differs, so they must agree
-# to round-off.
-PARTITION_RTOL = 1e-10
 
 
 INTEGRALS = ["volume", "surface"]
@@ -57,8 +56,3 @@ def test_matches_serial_reference(step, producer):
         observed[EXTREMA], expected[EXTREMA], rtol=0.0, atol=EXTREMA_ATOL,
         check_index_type=False, check_column_type=False,
     )
-
-
-SERIAL_STEPS = {producer: step for step, (producer, cores) in RUNS.items() if cores == 1}
-
-

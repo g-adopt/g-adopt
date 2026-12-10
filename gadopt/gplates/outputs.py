@@ -55,8 +55,8 @@ __all__ = [
 ]
 
 
-# Seconds in one million Julian years of 365.25 days.
-_SECONDS_PER_MYR = 3.15576e13
+# Seconds in one million years of 365 days.
+SECONDS_PER_MYR = 1e6 * 365 * 24 * 60 * 60
 
 
 @dataclass(frozen=True)
@@ -129,7 +129,7 @@ def ocean_erf_normalized(
     )
     depth_m = np.where(depth_m <= SURFACE_DEPTH_TOLERANCE_M, 0.0, depth_m)
 
-    age_sec = np.maximum(age_myr, 0.0) * _SECONDS_PER_MYR
+    age_sec = np.maximum(age_myr, 0.0) * SECONDS_PER_MYR
     a = 2.0 * np.sqrt(thermal_diffusivity_m2_per_s * np.maximum(age_sec, 1.0))
 
     result = np.array(depth_m > 0, dtype=float)

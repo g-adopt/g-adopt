@@ -43,6 +43,7 @@ from gadopt.gplates import (
     ensure_reconstruction,
     pyGplatesConnector,
 )
+from gadopt.gplates.outputs import SECONDS_PER_MYR
 from gtrack import (
     LithosphereCloudConfig,
     LithosphereCloudSource,
@@ -87,8 +88,7 @@ LAYER_HEIGHTS = (0.60, 0.25, 0.08, 0.04, 0.02, 0.01)
 
 def half_space_cooling(age_myr):
     """Return the oceanic lithosphere thickness in km for a seafloor age in Myr."""
-    # 3.15576e13 s in one million Julian years.
-    age_sec = np.maximum(age_myr, 0.0) * 3.15576e13
+    age_sec = np.maximum(age_myr, 0.0) * SECONDS_PER_MYR
     return np.minimum(2.32 * np.sqrt(1e-6 * age_sec) / 1e3, 150.0)
 
 

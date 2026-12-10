@@ -6,13 +6,7 @@ lithosphere step checks that the broadcast of the source cloud and the
 allreduced reductions give the serial numbers.
 """
 
-# Step name: (producer, cores). The test compares every step with the serial
-# reference of its producer.
-RUNS = {
-    "lithosphere": ("lithosphere", 1),
-    "polygon": ("polygon", 1),
-    "lithosphere-np2": ("lithosphere", 2),
-}
+from .test_gplates_connectors import RUNS
 
 steps = {
     name: {

@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from meta import RUNS
+from test_gplates_connectors import RUNS
 
 CASE_DIR = Path(__file__).parent.resolve()
 
