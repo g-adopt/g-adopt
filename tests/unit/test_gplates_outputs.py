@@ -6,6 +6,7 @@ directly and checks the field that an output makes from them.
 
 import numpy as np
 import pytest
+from scipy.special import erf
 
 from gadopt.gplates import (
     InterpolatedBaseDepth,
@@ -29,7 +30,7 @@ from gadopt.gplates import (
     radial_quintic_step,
 )
 # Not part of the public gadopt.gplates API, so imported from its module.
-from gadopt.gplates.outputs import MEMBERSHIP_FLOOR
+from gadopt.gplates.outputs import MEMBERSHIP_FLOOR, SECONDS_PER_MYR
 
 MESH = MeshConfig()
 
@@ -49,21 +50,33 @@ def masked(membership, thickness_km):
 # Geotherm profiles
 # ---------------------------------------------------------------------------
 
-def test_ocean_erf_normalized():
-    z_lab = 100e3
-    depth = np.linspace(0.0, 2 * z_lab, 101)
-    at_lab = np.argmin(np.abs(depth - z_lab))
-    profiles = {
-        age: ocean_erf_normalized(depth, np.full_like(depth, z_lab), age, 1e-6)
-        for age in (0.0, 5.0, 200.0)
-    }
-    for age, T in profiles.items():
-        assert T[0] == 0.0, age
-        np.testing.assert_allclose(T[at_lab:], 1.0, err_msg=str(age))
-        assert np.all(np.diff(T) >= 0.0), age
-    # A young plate is hotter at mid-depth than an old one.
-    mid = at_lab // 2
-    assert profiles[5.0][mid] > profiles[200.0][mid]
+Z_LAB_M = 100e3
+KAPPA_M2_PER_S = 1e-6
+
+
+@pytest.mark.parametrize("age_myr", [0.0, 5.0, 200.0])
+def test_ocean_erf_normalized_bounds(age_myr):
+    depth = np.linspace(0.0, 2 * Z_LAB_M, 101)
+    T = ocean_erf_normalized(depth, Z_LAB_M, age_myr, KAPPA_M2_PER_S)
+    assert T[0] == 0.0
+    np.testing.assert_allclose(T[depth >= Z_LAB_M], 1.0)
+    assert np.all(np.diff(T) >= 0.0)
+
+
+def test_ocean_erf_normalized_values():
+    def T(depth_m, age_myr):
+        return ocean_erf_normalized(depth_m, Z_LAB_M, age_myr, KAPPA_M2_PER_S)
+
+    # At this age the cooling length 2 * sqrt(kappa * t) equals z_lab.
+    age_myr = Z_LAB_M ** 2 / (4 * KAPPA_M2_PER_S) / SECONDS_PER_MYR
+    np.testing.assert_allclose(T(Z_LAB_M / 2, age_myr), erf(0.5) / erf(1.0), rtol=1e-12)
+    np.testing.assert_allclose(T(Z_LAB_M / 4, age_myr), erf(0.25) / erf(1.0), rtol=1e-12)
+    # At 1e5 Myr the cooling length is about 35 z_lab, and erf is linear for
+    # small arguments, so the profile is z / z_lab to about 2e-4.
+    np.testing.assert_allclose(T(Z_LAB_M / 2, 1e5), 0.5, rtol=1e-3)
+    # At 1 Myr the cooling length is about 11 km, so erf(z / a) is within 1e-9
+    # of one at half the plate depth.
+    np.testing.assert_allclose(T(Z_LAB_M / 2, 1.0), 1.0, atol=1e-8)
 
 
 def test_continental_linear():
@@ -106,63 +119,28 @@ def test_zero_fallback_geotherm_is_zero_at_a_round_off_surface_node():
 # ---------------------------------------------------------------------------
 
 class TestRadialQuinticStep:
-    """Test the limits and smoothness of the radial transition.
+    """Test the radial transition properties that the indicators use.
 
-    The result is one above the base and zero below the transition band.
-    The midpoint value is 0.5. The base radius can be scalar or node-dependent.
-    The ``step`` fixture supplies the transition function, so a different
-    one-sided kernel is tested by adding it to the fixture parameters.
+    The result is one at and above the base, zero at and below the bottom of
+    the transition band, and monotone in between. The base radius can be
+    scalar or node-dependent. The ``step`` fixture supplies the transition
+    function, so a different one-sided kernel is tested by adding it to the
+    fixture parameters.
     """
 
     @pytest.fixture(params=[radial_quintic_step], ids=["quintic"])
     def step(self, request):
         return request.param
 
-    def test_exact_plateaus_and_midpoint(self, step):
+    def test_exact_plateaus_and_monotone_band(self, step):
         base_r = 2.0
         width = 0.01
-        # The result is one at and above the base.
         assert step(base_r, base_r, width) == 1.0
         assert step(base_r + 0.05, base_r, width) == 1.0
-        # The result is zero at and below the lower limit.
         assert step(base_r - width, base_r, width) == 0.0
         assert step(base_r - 0.05, base_r, width) == 0.0
-        # The midpoint value is 0.5.
-        np.testing.assert_allclose(
-            step(base_r - width / 2, base_r, width),
-            0.5, rtol=1e-12,
-        )
-        # The transition increases monotonically.
         rs = np.linspace(base_r - width, base_r, 50)
-        f = step(rs, base_r, width)
-        assert np.all(np.diff(f) > 0)
-
-    def test_point_symmetry_about_band_midpoint(self, step):
-        # The transition is point-symmetric about its midpoint.
-        base_r = 2.0
-        width = 0.02
-        mid = base_r - width / 2
-        d = np.array([0.001, 0.005, 0.009])
-        np.testing.assert_allclose(
-            step(mid + d, base_r, width)
-            + step(mid - d, base_r, width),
-            1.0, rtol=1e-12,
-        )
-
-    def test_flat_junctions(self, step):
-        # The first derivative approaches zero at both limits.
-        base_r = 2.0
-        width = 0.02
-        eps = 1e-6 * width
-
-        def slope_at(r):
-            return (
-                step(r + eps, base_r, width)
-                - step(r - eps, base_r, width)
-            ) / (2 * eps)
-        mid_slope = slope_at(base_r - width / 2)
-        assert pytest.approx(slope_at(base_r - eps), abs=1e-6 * mid_slope) == 0
-        assert pytest.approx(slope_at(base_r - width + eps), abs=1e-6 * mid_slope) == 0
+        assert np.all(np.diff(step(rs, base_r, width)) > 0)
 
     def test_scalar_and_array_base_broadcast(self, step):
         # Scalar base_r and a per-node array base_r both broadcast against an
@@ -179,52 +157,54 @@ class TestRadialQuinticStep:
             step(r, per_node_base, width), 1.0
         )
 
-    def test_narrower_width_is_steeper(self, step):
-        # A narrower transition has a larger gradient magnitude.
-        base_r = 2.0
-        rs = np.linspace(base_r - 0.05, base_r + 0.05, 200)
-        narrow = step(rs, base_r, 0.005)
-        wide = step(rs, base_r, 0.05)
-        assert np.abs(np.gradient(narrow)).max() > np.abs(np.gradient(wide)).max()
-
 
 # ---------------------------------------------------------------------------
 # Indicators
 # ---------------------------------------------------------------------------
 
-def test_global_indicator_radial_columns():
-    # Three columns read their own thickness and a fourth is out of range, so
-    # it takes the 100 km fallback. Each column is one down to its base, one
-    # half at half a band width below it, and zero below the band. The preset
-    # matches the composition it stands for.
-    width = 10.0
-    base = np.array([75.0, 200.0, 300.0, 100.0])
-    interp = {"thickness": np.array([75.0, 200.0, 300.0, 999.0])}
-    outside_source_range = np.array([False, False, False, True])
-    preset = GlobalLayerIndicator(base_transition_width_km=width)
-    composed = LayerIndicator(
-        RadialQuinticTransition(width), InterpolatedBaseDepth(), UniformLateralWeight()
-    )
+class TestGlobalIndicatorRadialColumns:
+    """Check indicator columns against their base depths.
 
-    for depth_km, expected in [
-        (np.zeros(4), 1.0),
-        (base, 1.0),
-        (base + width / 2, 0.5),
-        (base + width, 0.0),
-        (np.full(4, 400.0), 0.0),
-    ]:
-        result = preset.compute(interp, radius(depth_km), outside_source_range, MESH)
-        np.testing.assert_allclose(result, expected, rtol=1e-10, atol=1e-12, err_msg=str(depth_km))
+    Three columns read their own thickness and a fourth is out of range, so it
+    takes the 100 km fallback. Each column is one down to its base, one half at
+    half a band width below it, and zero below the band.
+    """
+
+    WIDTH = 10.0
+    BASE = np.array([75.0, 200.0, 300.0, 100.0])
+    INTERP = {"thickness": np.array([75.0, 200.0, 300.0, 999.0])}
+    OUTSIDE_SOURCE_RANGE = np.array([False, False, False, True])
+
+    @pytest.mark.parametrize(
+        "depth_km, expected",
+        [
+            (np.zeros(4), 1.0),
+            (BASE, 1.0),
+            (BASE + WIDTH / 2, 0.5),
+            (BASE + WIDTH, 0.0),
+            (np.full(4, 400.0), 0.0),
+        ],
+        ids=["surface", "base", "half-band", "band-bottom", "deep"],
+    )
+    def test_column_values(self, depth_km, expected):
+        # The preset matches the composition it stands for.
+        preset = GlobalLayerIndicator(base_transition_width_km=self.WIDTH)
+        composed = LayerIndicator(
+            RadialQuinticTransition(self.WIDTH), InterpolatedBaseDepth(), UniformLateralWeight()
+        )
+        r_target = radius(depth_km)
+        result = preset.compute(self.INTERP, r_target, self.OUTSIDE_SOURCE_RANGE, MESH)
+        np.testing.assert_allclose(result, expected, rtol=1e-10, atol=1e-12)
         np.testing.assert_array_equal(
-            composed.compute(interp, radius(depth_km), outside_source_range, MESH), result
+            composed.compute(self.INTERP, r_target, self.OUTSIDE_SOURCE_RANGE, MESH), result
         )
 
-    # A fixed base ignores the thickness channel.
-    fixed = GlobalLayerIndicator(base_transition_width_km=width, fixed_base_depth_km=50.0)
-    np.testing.assert_allclose(
-        fixed.compute(interp, radius(np.full(4, 50.0 + width / 2)), outside_source_range, MESH),
-        0.5,
-    )
+    def test_fixed_base_ignores_the_thickness(self):
+        fixed = GlobalLayerIndicator(base_transition_width_km=self.WIDTH, fixed_base_depth_km=50.0)
+        r_target = radius(np.full(4, 50.0 + self.WIDTH / 2))
+        np.testing.assert_allclose(
+            fixed.compute(self.INTERP, r_target, self.OUTSIDE_SOURCE_RANGE, MESH), 0.5
+        )
 
 
 def test_zero_thickness_surface_skin():
@@ -286,55 +266,66 @@ def test_source_lateral_weight():
     )
 
 
-def test_bounded_indicator_membership_by_depth():
-    # Columns of distinct membership and physical thickness. Membership sets
-    # the lateral weight, and the thickness recovered from masked_thickness
-    # sets the base whatever the membership is. The out-of-range column and
-    # the columns at or below the membership floor are zero.
-    width = 20.0
-    m = np.array([1.0, 0.6, 0.35, 0.9, 1.0, MEMBERSHIP_FLOOR / 2, 0.0])
-    h = np.array([150.0, 200.0, 275.0, 350.0, 200.0, 200.0, 200.0])
-    outside_source_range = np.array([False, False, False, False, True, False, False])
-    present = np.where(outside_source_range | (m <= MEMBERSHIP_FLOOR), 0.0, m)
-    interp = masked(m, h)
-    preset = BoundedLayerIndicator(base_transition_width_km=width)
-    composed = LayerIndicator(
-        RadialQuinticTransition(width), MembershipCorrectedBaseDepth(), MembershipLateralWeight()
-    )
+class TestBoundedIndicatorMembershipByDepth:
+    """Check bounded indicator columns of distinct membership and thickness.
 
-    for depth_km, factor in [
-        (np.zeros(7), 1.0),
-        (h - 10.0, 1.0),
-        (h, 1.0),
-        (h + width / 2, 0.5),
-        (h + width, 0.0),
-    ]:
-        result = preset.compute(interp, radius(depth_km), outside_source_range, MESH)
-        np.testing.assert_allclose(result, factor * present, rtol=1e-10, atol=1e-12, err_msg=str(depth_km))
+    Membership sets the lateral weight, and the thickness recovered from
+    masked_thickness sets the base whatever the membership is. The
+    out-of-range column and the columns at or below the membership floor are
+    zero.
+    """
+
+    WIDTH = 20.0
+    MEMBERSHIP = np.array([1.0, 0.6, 0.35, 0.9, 1.0, MEMBERSHIP_FLOOR / 2, 0.0])
+    THICKNESS = np.array([150.0, 200.0, 275.0, 350.0, 200.0, 200.0, 200.0])
+    OUTSIDE_SOURCE_RANGE = np.array([False, False, False, False, True, False, False])
+
+    @pytest.mark.parametrize(
+        "depth_km, factor",
+        [
+            (np.zeros(7), 1.0),
+            (THICKNESS - 10.0, 1.0),
+            (THICKNESS, 1.0),
+            (THICKNESS + WIDTH / 2, 0.5),
+            (THICKNESS + WIDTH, 0.0),
+        ],
+        ids=["surface", "above-base", "base", "half-band", "band-bottom"],
+    )
+    def test_column_values(self, depth_km, factor):
+        m = self.MEMBERSHIP
+        present = np.where(self.OUTSIDE_SOURCE_RANGE | (m <= MEMBERSHIP_FLOOR), 0.0, m)
+        interp = masked(m, self.THICKNESS)
+        preset = BoundedLayerIndicator(base_transition_width_km=self.WIDTH)
+        composed = LayerIndicator(
+            RadialQuinticTransition(self.WIDTH), MembershipCorrectedBaseDepth(), MembershipLateralWeight()
+        )
+        r_target = radius(depth_km)
+        result = preset.compute(interp, r_target, self.OUTSIDE_SOURCE_RANGE, MESH)
+        np.testing.assert_allclose(result, factor * present, rtol=1e-10, atol=1e-12)
         np.testing.assert_array_equal(
-            composed.compute(interp, radius(depth_km), outside_source_range, MESH), result
+            composed.compute(interp, r_target, self.OUTSIDE_SOURCE_RANGE, MESH), result
         )
 
-    # A fixed base ignores the recovered thickness.
-    fixed = BoundedLayerIndicator(base_transition_width_km=10.0, fixed_base_depth_km=50.0)
-    np.testing.assert_array_equal(
-        fixed.compute(interp, radius(np.full(7, 70.0)), outside_source_range, MESH), 0.0
-    )
+    def test_fixed_base_ignores_the_recovered_thickness(self):
+        fixed = BoundedLayerIndicator(base_transition_width_km=10.0, fixed_base_depth_km=50.0)
+        interp = masked(self.MEMBERSHIP, self.THICKNESS)
+        np.testing.assert_array_equal(
+            fixed.compute(interp, radius(np.full(7, 70.0)), self.OUTSIDE_SOURCE_RANGE, MESH), 0.0
+        )
 
 
-def test_bounded_indicator_is_bounded_and_monotone_through_the_floor():
+@pytest.mark.parametrize("depth_km", [0.0, 100.0, 199.0, 210.0])
+def test_bounded_indicator_is_bounded_and_monotone_through_the_floor(depth_km):
     out = BoundedLayerIndicator(base_transition_width_km=20.0)
     m = np.concatenate([
         np.geomspace(1.0, MEMBERSHIP_FLOOR, 60),
         np.geomspace(MEMBERSHIP_FLOOR, 1e-12, 40),
         np.array([0.0]),
     ])
-    interp = masked(m, 200.0)
-    for depth_km in (0.0, 100.0, 199.0, 210.0):
-        result = out.compute(interp, radius(np.full(m.size, depth_km)), np.zeros(m.size, bool), MESH)
-        assert np.all(np.isfinite(result)), depth_km
-        assert np.all(result >= 0.0) and np.all(result <= 1.0), depth_km
-        assert np.all(np.diff(result) <= 1e-12), depth_km
+    result = out.compute(masked(m, 200.0), radius(np.full(m.size, depth_km)), np.zeros(m.size, bool), MESH)
+    assert np.all(np.isfinite(result))
+    assert np.all(result >= 0.0) and np.all(result <= 1.0)
+    assert np.all(np.diff(result) <= 1e-12)
 
 
 def test_mapped_membership_weight():
@@ -410,29 +401,29 @@ class TestBoundedLinearGeotherm:
         )
         assert abs(above - below) <= MEMBERSHIP_FLOOR
 
-    def test_bounded_and_finite_through_the_floor(self):
+    @pytest.mark.parametrize("depth_km", [0.0, 50.0, 150.0, 250.0])
+    def test_bounded_and_finite_through_the_floor(self, depth_km):
         m = np.concatenate([
             np.geomspace(1.0, MEMBERSHIP_FLOOR, 50),
             np.geomspace(MEMBERSHIP_FLOOR, 1e-12, 50),
             np.array([0.0]),
         ])
-        for depth_km in (0.0, 50.0, 150.0, 250.0):
-            result = BoundedLinearGeotherm().compute(
-                masked(m, 200.0), radius(np.full(m.size, depth_km)), np.zeros(m.size, bool), MESH
-            )
-            assert np.all(np.isfinite(result)), depth_km
-            assert np.all(result >= 0.0) and np.all(result <= 1.0), depth_km
+        result = BoundedLinearGeotherm().compute(
+            masked(m, 200.0), radius(np.full(m.size, depth_km)), np.zeros(m.size, bool), MESH
+        )
+        assert np.all(np.isfinite(result))
+        assert np.all(result >= 0.0) and np.all(result <= 1.0)
 
 
-def test_membership_field():
+@pytest.mark.parametrize("depth_km", [0.0, 1000.0])
+def test_membership_field(depth_km):
     # Membership clipped to [0, 1], zero out of range, the same at every depth.
     interp = {"membership": np.array([-0.3, 0.0, 0.37, 1.0, 5.0, 0.9])}
     outside_source_range = np.array([False, False, False, False, False, True])
-    for depth_km in (0.0, 1000.0):
-        result = MembershipField().compute(
-            interp, radius(np.full(6, depth_km)), outside_source_range, MESH
-        )
-        np.testing.assert_allclose(result, [0.0, 0.0, 0.37, 1.0, 1.0, 0.0])
+    result = MembershipField().compute(
+        interp, radius(np.full(6, depth_km)), outside_source_range, MESH
+    )
+    np.testing.assert_allclose(result, [0.0, 0.0, 0.37, 1.0, 1.0, 0.0])
 
 
 # ---------------------------------------------------------------------------

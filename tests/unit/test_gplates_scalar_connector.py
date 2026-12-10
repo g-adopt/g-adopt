@@ -104,6 +104,7 @@ CAP_RADIUS_RAD = 0.5
 CAP_DEPTH_KM = 200.0
 
 
+@pytest.fixture(scope="module")
 def cap_source():
     """Return the bounded source of the polar cap, 20000 points."""
     directions = fibonacci_directions(20000)
@@ -265,12 +266,6 @@ def test_empty_cloud_leaves_every_node_to_the_output():
     assert result is output.compute.return_value
 
 
-@pytest.fixture(scope="module")
-def src():
-    """Return the polar-cap source, shared because its cloud is large."""
-    return cap_source()
-
-
 class TestMembershipDoesNotContaminateDepth:
     """Keep regional membership separate from physical thickness.
 
@@ -293,7 +288,7 @@ class TestMembershipDoesNotContaminateDepth:
     # sqrt(400/pi) * 0.025 ~ 0.28 rad, about 3.7 sigma at the wider setting.
     K = 400
 
-    def field(self, src, sigma, polar_angles, depth_km):
+    def field(self, source, sigma, polar_angles, depth_km):
         mesh = MeshConfig()
         cfg = InterpolationConfig(
             kernel="gaussian",
@@ -302,7 +297,7 @@ class TestMembershipDoesNotContaminateDepth:
             max_source_separation_rad=1.0,
         )
         conn = ScalarFieldConnector(
-            src, BoundedLayerIndicator(base_transition_width_km=20.0), mesh=mesh, interpolation=cfg
+            source, BoundedLayerIndicator(base_transition_width_km=20.0), mesh=mesh, interpolation=cfg
         )
         azimuth = np.linspace(0.0, 2.0 * np.pi, len(polar_angles), endpoint=False)
         directions = np.column_stack([
@@ -312,7 +307,7 @@ class TestMembershipDoesNotContaminateDepth:
         ])
         return conn.get_indicator(directions * (mesh.r_outer - depth_km / mesh.depth_scale), 0.0)
 
-    def test_recovered_depth_is_uncontaminated_across_the_edge(self, src):
+    def test_recovered_depth_is_uncontaminated_across_the_edge(self, cap_source):
         """Compare the surface and deep fields across the cap boundary.
 
         At 190 km depth, each covered node remains above the 200 km base.
@@ -322,8 +317,8 @@ class TestMembershipDoesNotContaminateDepth:
         polar = np.linspace(0.30, 0.70, 40)  # cap edge is at 0.5 rad
 
         for sigma in self.SIGMAS:
-            surface = self.field(src, sigma, polar, 0.0)
-            above_base = self.field(src, sigma, polar, 190.0)
+            surface = self.field(cap_source, sigma, polar, 0.0)
+            above_base = self.field(cap_source, sigma, polar, 190.0)
 
             # Where the region is present at all, the two agree to round-off.
             covered = surface > MEMBERSHIP_FLOOR
@@ -339,17 +334,17 @@ class TestMembershipDoesNotContaminateDepth:
             np.testing.assert_array_equal(above_base[~covered], 0.0)
             assert np.all(surface[~covered] <= MEMBERSHIP_FLOOR)
 
-    def test_interior_weight_is_uncontaminated(self, src):
+    def test_interior_weight_is_uncontaminated(self, cap_source):
         """Keep the interior weight independent of depth and kernel width."""
         polar = np.linspace(0.0, 0.15, 12)  # >= 4.7 sigma clear of the edge
         for sigma in self.SIGMAS:
-            np.testing.assert_allclose(self.field(src, sigma, polar, 0.0), 1.0, atol=1e-6)
+            np.testing.assert_allclose(self.field(cap_source, sigma, polar, 0.0), 1.0, atol=1e-6)
 
-    def test_bandwidth_still_controls_the_transition_width(self, src):
+    def test_bandwidth_still_controls_the_transition_width(self, cap_source):
         """Confirm that kernel width still controls the membership transition."""
         polar = np.linspace(0.30, 0.70, 40)
-        narrow = self.field(src, self.SIGMAS[0], polar, 0.0)
-        wide = self.field(src, self.SIGMAS[1], polar, 0.0)
+        narrow = self.field(cap_source, self.SIGMAS[0], polar, 0.0)
+        wide = self.field(cap_source, self.SIGMAS[1], polar, 0.0)
 
         # Measure the angular span between membership values of 0.9 and 0.1.
         def span(field):
