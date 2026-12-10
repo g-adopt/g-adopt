@@ -19,7 +19,6 @@ from mpi4py import MPI
 from ufl.core.expr import Expr
 from ufl.indexed import Indexed
 
-from .diagnostics import clear_ts_caches
 from .utility import function_name, log
 
 _CHECKPOINT_STATE = "gadopt_state"
@@ -586,9 +585,6 @@ class AdaptiveSimulation(abc.ABC):
             self.before_remesh()  # Capture what the interpolation smooths away
             self.adapt_mesh()  # Adapt mesh based on current fields
             self._just_remeshed = True  # The next measure follows a remesh
-            # The diagnostics cache their results on the fields they were called with,
-            # which the rebuild replaces, so the caches go with the retired mesh
-            clear_ts_caches()
             self.set_up()  # Set simulation objects on the new mesh
             self.after_remesh()  # Adjust what the new mesh changed
 
@@ -611,6 +607,10 @@ class AdaptiveSimulation(abc.ABC):
         onto the new mesh, before clearing the dictionary and registering them anew:
         `transfer_state` performs that read for the functions it is given, and
         `update_field` fills a derived field from the expression it was registered with.
+
+        Objects that cache their per-step results, e.g. `GeodynamicalDiagnostics`, hold
+        the fields the cached results were read from, so this method must build them anew
+        rather than keep the instances the previous mesh was read with.
         """
 
     def time_loop(self) -> None:
