@@ -1,22 +1,12 @@
 """Create source, indicator, and geotherm connectors.
 
-A lithosphere indicator and its geotherm read the same reconstructed points,
-and they must read them at the same age. Building the two connectors by hand
-means constructing the Source once and remembering to pass it to both; forget,
-and the model quietly advances the gtrack producer twice per timestep and pays
-for two point clouds. A factory holds one source and hands it to every
-connector it creates, so the sharing is the default rather than a thing to
-remember.
-
-``ConnectorFactory`` is the general form: give it the classes to use, or assign
-the objects directly. ``LithosphereConnectorFactory`` and
-``PolygonConnectorFactory`` are presets that fix those classes for the global
-and bounded cases. The ``create_*`` methods forward their arguments to those
-classes, which hold the defaults.
-
-Every slot is write-once, and the connectors are cached properties. Reassigning
-a source after a connector exists would leave the two disagreeing about which
-points they read, so the factory refuses instead.
+High-level classes that manage creation of and updates to data sources shared
+by indicators and geotherms. ``ConnectorFactory`` is the general form: give it the
+classes to utilise when creating objects, or assign externally created objects directly.
+``LithosphereConnectorFactory`` and ``PolygonConnectorFactory`` are presets that
+fix those classes for the global and bounded cases. The ``create_*`` methods forward
+their arguments to those classes, which hold the defaults. Once initialised or assigned,
+the factory objects will refuse reassignment.
 """
 
 import inspect

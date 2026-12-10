@@ -1,17 +1,9 @@
 """Interpolate source channels onto target nodes on a sphere.
 
-The split between geometry and gathering is the design point here. Building a
-``cKDTree`` over the source cloud and querying it for every target node costs
-far more than the weighted sum that follows, and that cost depends only on the
-source cloud, the target nodes and the configuration.
-``SphericalKNNInterpolator.geometry`` therefore returns a dict of
-neighbour indices and weights that every output reading the same source at the
-same age can reuse, and ``gather`` applies that geometry to one channel at a
-time. The source-side cache in ``Source.get_or_build_geometry`` is what actually
-holds the geometry between siblings; see ``gadopt.gplates.sources``.
-
-The geometry also carries the mask ``outside_source_range``, True for target
-nodes whose nearest source point is further away than
+Classes in this file are responsible for providing a `geometry` method that
+calculates interpolation weights. The return value from `geometry` must also
+carry the mask ``outside_source_range``, True for target nodes whose
+nearest source point is further away than 
 ``InterpolationConfig.max_source_separation_rad``. That mask is how a bounded
 source, a continental polygon for example, tells an output to use its fallback.
 """

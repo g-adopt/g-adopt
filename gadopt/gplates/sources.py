@@ -5,13 +5,6 @@ the source points live at geological age X, and what properties do they carry
 there? What to do with those arrays is the other half of the split, and belongs
 to ``gadopt.gplates.outputs``.
 
-The per-age cache is the reason this class exists rather than a plain function.
-Several connectors -- an indicator and a geotherm, say -- commonly share one
-Source, and the gtrack producer behind it is stateful and often walks forward
-in geological time without being able to rewind. The cache guarantees the
-producer advances at most once per age, whatever order the consumers ask in.
-It also holds the interpolation geometry those consumers share, and drops that
-geometry whenever the points move to a new age.
 
 ``prepare`` is collective across ``comm``. The producer runs on rank zero only
 and the result is broadcast, which keeps one copy of the gtrack state in the

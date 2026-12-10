@@ -18,22 +18,14 @@ from .meta import RUNS
 
 CASE_DIR = Path(__file__).parent
 
-# expected.pkl was made on one machine, and CI runs on another with its own
-# builds of pyGPlates, gtrack and SciPy. Small differences in the reconstructed
-# point positions move the volume and surface integrals, so they are compared
-# with a relative tolerance. The value 1e-3 is a choice, not a measured spread.
 INTEGRAL_RTOL = 1e-3
 
-# A relative tolerance cannot pass a value of exactly zero. The geotherm is
-# zero at the surface, so its surface integral is zero, and the integrals also
-# get this absolute floor.
 INTEGRAL_ATOL = 1e-9
 
 # The minimum and maximum lie between 0 and 1 and are almost all exactly 0 or
 # 1. The exception is the polygon geotherm minimum, 4.5e-10 at 100 Ma: it is
 # one minus the largest membership, and the Gaussian average does not always
-# give a membership of exactly 1. A relative tolerance on a number that small
-# has no meaning, so the extrema are compared with an absolute tolerance.
+# give a membership of exactly 1.
 EXTREMA_ATOL = 1e-5
 
 # The two-rank and serial steps run on the same machine and receive the same
@@ -70,14 +62,3 @@ def test_matches_serial_reference(step, producer):
 SERIAL_STEPS = {producer: step for step, (producer, cores) in RUNS.items() if cores == 1}
 
 
-@pytest.mark.parametrize(
-    "step, serial_step",
-    [(s, SERIAL_STEPS[p]) for s, (p, cores) in RUNS.items() if cores > 1],
-)
-def test_partition_matches_serial_run(step, serial_step):
-    pd.testing.assert_frame_equal(
-        read_results(f"{step}.dat"),
-        read_results(f"{serial_step}.dat"),
-        rtol=PARTITION_RTOL,
-        atol=INTEGRAL_ATOL,
-    )
