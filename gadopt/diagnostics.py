@@ -52,9 +52,11 @@ def extract_functions(func_or_op: Expr) -> set[fd.Function]:
     # Only create entries for expressions, creating entries for functions
     # causes those functions to remain alive unnecessarily
     if func_or_op not in _weak_func_op_cache:
-        _weak_func_op_cache[func_or_op] = set()
+        out = set()
         for f in func_or_op.ufl_operands:
-            _weak_func_op_cache[func_or_op] |= extract_functions(f)
+            out |= extract_functions(f)
+
+        _weak_func_op_cache[func_or_op] = out
 
     return _weak_func_op_cache[func_or_op]
 
@@ -103,7 +105,8 @@ class InstanceCacheMixin:
 
             AttributeError:
                 The BaseDiagnostic object does not have an attribute named in the
-                `input_funcs` argument.
+                `input_funcs` argument or a user attempted to modify the `input_funcs`
+                argument on the same diagnostic twice
         """
 
         def ts_cache_decorator(diag_func):
@@ -117,9 +120,12 @@ class InstanceCacheMixin:
                         "check_funcs": defaultdict(set),
                     }
                 if input_funcs is not None:
-                    self._ts_cache["check_funcs"][diag_func] |= set(
+                    check_set = set(
                         (input_funcs,) if isinstance(input_funcs, str) else input_funcs
                     )
+                    if self._ts_cache["check_funcs"][diag_func] and (check_set != self._ts_cache["check_funcs"][diag_func]):
+                        raise AttributeError("Can only assign additional functions to a diagnostic once")
+                    self._ts_cache["check_funcs"][diag_func] = check_set
                 key = _make_key((diag_func, args), kwargs, typed=False)
                 if key not in self._ts_cache["cache"]:
                     # Do all sanity checking on the first call to the decorator
@@ -630,6 +636,12 @@ class BaseDiagnostics(InstanceCacheMixin):
             self._function_contexts[op] = FunctionContext(
                 self._function_contexts[func]._quad_degree, fd.Function(fs)
             )
+            # Assign a mesh context. The mesh context must already exist as method
+            # cannot create a new mesh
+            mctx = self._mesh_contexts.get(self._function_contexts[op].mesh)
+            if mctx is None:
+                raise AttributeError(f"New function created for op {op} is on an unknown mesh")
+            self._function_contexts[op].mesh_context = mctx
         return self._function_contexts[op].function
 
     @InstanceCacheMixin.cache
