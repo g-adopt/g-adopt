@@ -356,6 +356,58 @@ def test_cache_not_a_function(square_mesh):
         decorator(diags, f)
 
 
+def test_cache_declared_functions_cannot_grow(square_mesh):
+    mesh = square_mesh
+    F = fd.FunctionSpace(mesh, "CG", 1)
+    f = fd.Function(F)
+    g = fd.Function(F)
+    diags = gadopt.BaseDiagnostics(quad_degree=4, f=f, g=g)
+    names = ["f"]
+    decorator_factory = gadopt.diagnostics.InstanceCacheMixin.ts_cache(
+        input_funcs=names
+    )
+    decorator = decorator_factory(gadopt.BaseDiagnostics.integral)
+    decorator(diags, f)
+    # Every entry states the set the first call did, so a set that has grown since
+    # cannot state a different one
+    names.append("g")
+    with pytest.raises(ValueError, match="cannot also track"):
+        decorator(diags, f)
+
+
+def test_cache_declared_functions_read_again(square_mesh):
+    mesh = square_mesh
+    F = fd.FunctionSpace(mesh, "CG", 1)
+    f = fd.Function(F)
+    diags = gadopt.BaseDiagnostics(quad_degree=4, f=f)
+    # A one-shot container states nothing on its second read, which asks for no
+    # function the first did not
+    decorator_factory = gadopt.diagnostics.InstanceCacheMixin.ts_cache(
+        input_funcs=iter(("f",))
+    )
+    decorator = decorator_factory(gadopt.BaseDiagnostics.integral)
+    decorator(diags, f)
+    decorator(diags, f)
+
+
+def test_cache_declared_functions_must_be_registered(square_mesh):
+    mesh = square_mesh
+    F = fd.FunctionSpace(mesh, "CG", 1)
+    f = fd.Function(F)
+    diags = gadopt.BaseDiagnostics(quad_degree=4, f=f)
+    names = ["f"]
+    decorator_factory = gadopt.diagnostics.InstanceCacheMixin.ts_cache(
+        input_funcs=names
+    )
+    decorator = decorator_factory(gadopt.BaseDiagnostics.integral)
+    decorator(diags, f)
+    # A name the object does not hold is the more useful complaint, so it is stated
+    # rather than the growth of the set
+    names.append("g")
+    with pytest.raises(AttributeError, match="No function named g"):
+        decorator(diags, f)
+
+
 def test_cache_is_used(square_mesh):
     mesh = square_mesh
     F = fd.FunctionSpace(mesh, "CG", 1)

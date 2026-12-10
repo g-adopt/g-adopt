@@ -51,11 +51,15 @@ def extract_functions(func_or_op: Expr) -> set[fd.Function]:
         raise TypeError("Invalid type")
 
     # Only create entries for expressions, creating entries for functions
-    # causes those functions to remain alive unnecessarily
+    # causes those functions to remain alive unnecessarily. The set is complete before
+    # it is published, so an entry always states a finished traversal and a call that
+    # raises leaves none behind
     if func_or_op not in _weak_func_op_cache:
-        _weak_func_op_cache[func_or_op] = set()
+        out = set()
         for f in func_or_op.ufl_operands:
-            _weak_func_op_cache[func_or_op] |= extract_functions(f)
+            out |= extract_functions(f)
+
+        _weak_func_op_cache[func_or_op] = out
 
     return _weak_func_op_cache[func_or_op]
 
@@ -105,6 +109,11 @@ class InstanceCacheMixin:
             AttributeError:
                 The BaseDiagnostic object does not have an attribute named in the
                 `input_funcs` argument.
+
+            ValueError:
+                `input_funcs` names a function that an earlier call did not, so the
+                entry that call cached would track a different set of fields from the
+                one this call computes.
         """
 
         def ts_cache_decorator(diag_func):
@@ -118,9 +127,33 @@ class InstanceCacheMixin:
                         "check_funcs": defaultdict(set),
                     }
                 if input_funcs is not None:
-                    self._ts_cache["check_funcs"][diag_func] |= set(
+                    # The declared names decide which fields invalidate an entry, so
+                    # every entry must track the set the first call stated: they are
+                    # read again here rather than once, and a set that has grown since
+                    # is refused. A name the object does not hold is the more useful
+                    # complaint and is raised first. A one-shot container states
+                    # nothing on its second read, which asks for nothing new
+                    declared = set(
                         (input_funcs,) if isinstance(input_funcs, str) else input_funcs
                     )
+                    for name in sorted(declared):
+                        if not hasattr(self, name):
+                            raise AttributeError(
+                                f"No function named {name} found registered to this "
+                                "diagnostic object"
+                            )
+                        if not isinstance(getattr(self, name), fd.Function):
+                            raise TypeError(
+                                f"This diagnostic object has an attribute named {name} "
+                                "but it is not a Firedrake function"
+                            )
+                    tracked = self._ts_cache["check_funcs"][diag_func]
+                    if tracked and not declared <= tracked:
+                        raise ValueError(
+                            f"{diag_func.__name__} already tracks {sorted(tracked)}, "
+                            f"so it cannot also track {sorted(declared - tracked)}"
+                        )
+                    tracked |= declared
                 key = _make_key((diag_func, args), kwargs, typed=False)
                 if key not in self._ts_cache["cache"]:
                     # Do all sanity checking on the first call to the decorator
@@ -135,20 +168,11 @@ class InstanceCacheMixin:
                     for arg in kwargs.values():
                         if isinstance(arg, Expr):
                             self._ts_cache["funcs"][key] |= extract_functions(arg)
-                    # Add any functions that were specified in the arguments to the
-                    # decorator factory
-                    for f in self._ts_cache["check_funcs"][diag_func]:
-                        if hasattr(self, f):
-                            func = getattr(self, f)
-                        else:
-                            raise AttributeError(
-                                f"No function named {f} found registered to this diagnostic object"
-                            )
-                        if not isinstance(func, fd.Function):
-                            raise TypeError(
-                                f"This diagnostic object has an attribute named {f} but it is not a Firedrake function"
-                            )
-                        self._ts_cache["funcs"][key].add(func)
+                    # The names the decorator declared, which the arguments need not
+                    # mention, and which the block above has stated are functions of
+                    # this object
+                    for name in self._ts_cache["check_funcs"][diag_func]:
+                        self._ts_cache["funcs"][key].add(getattr(self, name))
                 if (
                     any(
                         self._ts_cache["object_state"][key][f] != f.dat.dat_version
@@ -637,7 +661,8 @@ class BaseDiagnostics(InstanceCacheMixin):
                 self._function_contexts[func]._quad_degree, fd.Function(fs)
             )
             # The operator states the mesh its operands live on, so the measures and
-            # the volume it reads are those of that mesh
+            # the volume it reads are those of that mesh, whose context the operand
+            # registered
             self._attach_mesh_context(self._function_contexts[op])
         return self._function_contexts[op].function
 
