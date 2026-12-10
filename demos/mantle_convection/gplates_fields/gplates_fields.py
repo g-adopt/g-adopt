@@ -84,13 +84,13 @@ from gadopt.gplates import (
     HalfSpaceCoolingGeotherm,
     InterpolationConfig,
     MeshConfig,
-    PlateModelFiles,
     PointCloudSource,
     PolygonConnectorFactory,
     ScalarFieldConnector,
     ensure_reconstruction,
     pyGplatesConnector,
 )
+from gadopt.gplates.outputs import SECONDS_PER_MYR
 from gtrack import (
     CheckpointPolicy,
     LithosphereCloudConfig,
@@ -166,7 +166,7 @@ def half_space_cooling(age_myr, kappa=1e-6):
     Returns:
         Lithospheric thickness in km.
     """
-    age_sec = np.maximum(age_myr, 0) * 3.15576e13  # Myr to seconds
+    age_sec = np.maximum(age_myr, 0) * SECONDS_PER_MYR
     thickness_m = 2.32 * np.sqrt(kappa * age_sec)
     thickness_km = np.minimum(thickness_m / 1e3, 150.0)
     return thickness_km
@@ -185,8 +185,8 @@ def half_space_cooling(age_myr, kappa=1e-6):
 # the required rotation and topology files, as well as
 # `continental_polygons` and `static_polygons`. The polygon files
 # are not needed by the velocity reconstruction itself; they belong
-# to the lithosphere/craton Sources, so we collect them into a
-# `PlateModelFiles` and hand that to the sources below.
+# to the lithosphere/craton Sources, and we pass them to the sources
+# below.
 
 # +
 muller_2022_files = ensure_reconstruction("Muller 2022 SE v1.2", ".")
@@ -199,11 +199,6 @@ plate_model = pyGplatesConnector(
     nneighbours=4,
     delta_t=10.0,
     scaling_factor=1000.,
-)
-
-plate_files = PlateModelFiles(
-    continental_polygons=muller_2022_files.get("continental_polygons"),
-    static_polygons=muller_2022_files.get("static_polygons"),
 )
 # -
 
@@ -362,8 +357,8 @@ poly_source_cfg = PolygonIndicatorConfig(
 lith_producer = LithosphereCloudSource(
     rotation_files=plate_model.rotation_filenames,
     topology_files=plate_model.topology_filenames,
-    continental_polygons=plate_files.continental_polygons,
-    static_polygons=plate_files.static_polygons,
+    continental_polygons=muller_2022_files["continental_polygons"],
+    static_polygons=muller_2022_files["static_polygons"],
     continental_data=continental_data,
     oceanic_thickness_from_age=half_space_cooling,
     plate_model_max_age_ma=plate_model.oldest_age,
@@ -431,7 +426,7 @@ cont_producer = PolygonIndicatorSource(
     rotation_files=plate_model.rotation_filenames,
     topology_files=plate_model.topology_filenames,
     polygons=muller_2022_files.get("continental_polygons"),
-    static_polygons=plate_files.static_polygons,
+    static_polygons=muller_2022_files["static_polygons"],
     thickness_data=continental_data,
     config=poly_source_cfg,
 )
@@ -472,7 +467,7 @@ crust_producer = PolygonIndicatorSource(
     rotation_files=plate_model.rotation_filenames,
     topology_files=plate_model.topology_filenames,
     polygons=muller_2022_files.get("continental_polygons"),
-    static_polygons=plate_files.static_polygons,
+    static_polygons=muller_2022_files["static_polygons"],
     thickness_data=50.0,
     config=poly_source_cfg,
 )
@@ -512,7 +507,7 @@ craton_producer = PolygonIndicatorSource(
     rotation_files=plate_model.rotation_filenames,
     topology_files=plate_model.topology_filenames,
     polygons="Craton_Boundaries_Inferred.shp",
-    static_polygons=plate_files.static_polygons,
+    static_polygons=muller_2022_files["static_polygons"],
     thickness_data=continental_data,
     config=poly_source_cfg,
 )
