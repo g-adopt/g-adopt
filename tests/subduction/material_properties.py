@@ -118,19 +118,16 @@ def material_heat_production(mesh: fd.MeshGeometry, psi: list[fd.Function]) -> E
 
 
 def material_viscosity(
-    u: fd.Function,
-    T: fd.Function,
-    psi: list[fd.Function],
-    formulation: str | None = None,
+    u: fd.Function, T: fd.Function, psi: list[fd.Function]
 ) -> tuple[Expr, dict[str, Expr]]:
     """Evaluates the viscosity and the rheological fields of each material phase.
 
     The viscosity combines the viscous creep laws of the upper and lower mantle with the
     plastic yield criterion, when `parameters.plastic_deformation` enables it, and is
     made dimensionless last. The partition of the strain rate between the mechanisms of
-    a phase follows `formulation`, as `viscosity_strain_rate_balance` states. The
-    rheological diagnostics that the adaptivity and the output consume accompany it in
-    a dictionary keyed by their registry name.
+    a phase is the balance `viscosity_strain_rate_balance` solves for the stress they
+    share. The rheological diagnostics that the adaptivity and the output consume
+    accompany it in a dictionary keyed by their registry name.
 
     Args:
       u:
@@ -139,8 +136,6 @@ def material_viscosity(
         The temperature, in the units the model integrates
       psi:
         The level-set fields, one per material phase excluding the background phase
-      formulation:
-        How the partition of each phase is solved, defaulting to `parameters.partition`
 
     Returns:
       The dimensionless viscosity and the dictionary of rheological fields
@@ -169,12 +164,7 @@ def material_viscosity(
     }
 
     eta_viscous = viscosity_strain_rate_balance(
-        epsilon_dot,
-        lith_pres,
-        T_full,
-        prms.viscous_creep_params,
-        eta_bounds,
-        formulation=prms.partition if formulation is None else formulation,
+        epsilon_dot, lith_pres, T_full, prms.viscous_creep_params, eta_bounds
     )
 
     # The effective viscosity of each phase, its upper and lower mantle entries blended

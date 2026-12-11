@@ -368,21 +368,17 @@ def viscosity_strain_rate_balance(
     viscous_creep_params: dict[str, dict[str, dict[str, dict[str, float]]]],
     bounds: dict[str, float | Expr],
     materials: Sequence[str] | None = None,
-    formulation: str = "symbolic",
 ) -> dict[str, dict[str, dict[str, Expr]]]:
     """Evaluates the viscosity of every creep mechanism of every material phase.
 
     The mechanisms of a phase share its stress, so their strain rates add to the strain
-    rate of the phase, and the partition between them is what `formulation` decides.
-    Only the requested materials are computed, so that the creep laws may describe more
-    phases than a given run includes.
-
-    The formulation states how the partition is solved. "symbolic" sweeps the shares
-    `parameters.partition_sweeps` times, which a node that settles early pays for and
-    one that settles late is truncated by. "newton" solves the balance of the stresses
-    the mechanisms share, which a node reaches in a handful of iterations whatever the
-    spread of its stress exponents. Both stay symbolic, so the Newton iteration of the
-    Stokes solve differentiates them as a whole.
+    rate of the phase, and the partition between them is the balance
+    `_newton_partition` solves, at every node and whatever the spread of its stress
+    exponents. A phase of one mechanism partitions into nothing, and its creep law
+    states the viscosity at the strain rate of the phase. Only the requested materials
+    are computed, so that the creep laws may describe more phases than a given run
+    includes. The expression stays symbolic, so the Newton iteration of the Stokes solve
+    differentiates it as a whole.
 
     Args:
       strain_rate:
@@ -397,22 +393,14 @@ def viscosity_strain_rate_balance(
         The `minimum` and `maximum` the effective viscosity is clipped to
       materials:
         The materials to evaluate, defaulting to those `parameters` requests
-      formulation:
-        How the partition of each phase is solved: "symbolic" or "newton"
 
     Returns:
       The viscosity of every mechanism and the effective viscosity of the phase, keyed
       by mantle and material
 
     Raises:
-      ValueError: A requested material has no creep law in a mantle, or the formulation
-        is not one of the two available
+      ValueError: A requested material has no creep law in a mantle.
     """
-    formulations = ("symbolic", "newton")
-    if formulation not in formulations:
-        raise ValueError(
-            f"Unknown formulation {formulation!r}, expected one of {formulations}."
-        )
     # Only the requested materials are computed, so that the creep-law parameters may
     # describe more phases than a given run includes
     materials = prms.materials if materials is None else materials
@@ -435,7 +423,7 @@ def viscosity_strain_rate_balance(
         viscosity[mantle] = {}
         for material in materials:
             mechanism_params = material_params[material]
-            if formulation == "newton" and len(mechanism_params) > 1:
+            if len(mechanism_params) > 1:
                 # The partition solves the stress the mechanisms share, which states the
                 # viscosity of each of them without a first guess to refine
                 mechanisms = _newton_partition(
@@ -448,8 +436,8 @@ def viscosity_strain_rate_balance(
                     tolerance=prms.partition_tolerance,
                 )
             else:
-                # Every mechanism at the strain rate of the phase, which the sweeps
-                # below then redistribute over the stress the mechanisms share
+                # A phase of one mechanism partitions into nothing, so its creep law
+                # states the viscosity at the strain rate of the phase
                 mechanisms = {
                     mechanism: viscous_creep(
                         pressure,
@@ -460,23 +448,6 @@ def viscosity_strain_rate_balance(
                     )
                     for mechanism, params in mechanism_params.items()
                 }
-                if len(mechanism_params) > 1:
-                    for _ in range(prms.partition_sweeps):
-                        for mechanism, params in mechanism_params.items():
-                            strain_rate_mechanism = (
-                                effective_viscosity(mechanisms.values())
-                                / mechanisms[mechanism]
-                                * strain_rate
-                            )
-                            mechanisms[mechanism] = viscous_creep(
-                                pressure,
-                                temperature,
-                                per_second(
-                                    strain_rate_invariant(strain_rate_mechanism)
-                                ),
-                                **params,
-                                bounds=bounds_wide,
-                            )
 
             viscosity[mantle][material] = {
                 "mechanisms": mechanisms,

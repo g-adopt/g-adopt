@@ -165,12 +165,10 @@ time_step = 1e11 / time_scale
 # Rheology
 plastic_deformation = True
 # Partition of the strain rate between the mechanisms of a phase, inside the viscosity
-# expression. "symbolic" relaxes it with a fixed number of sweeps, "newton" solves the
-# stress the mechanisms share, which reaches every node in a handful of iterations
-partition = "newton"
-partition_sweeps = 10  # Sweeps the "symbolic" formulation relaxes the partition over
+# expression: the stress the mechanisms share, which a Newton solve reaches at every
+# node in a handful of iterations
 partition_tolerance = 1e-5  # Change of the log stress that settles a node
-partition_iterations = 8  # Newton iterations the "newton" formulation unrolls
+partition_iterations = 8  # Newton iterations the partition unrolls
 # Warm-up of the initial solves, which start from a velocity of zero where the creep
 # laws hold the viscosity at its cap. The first solve takes `reference_viscosity` and
 # the ones that follow take the viscosity the previous iterate implies, which leaves

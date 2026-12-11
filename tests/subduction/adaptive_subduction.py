@@ -185,15 +185,12 @@ class AdaptiveSubduction(AdaptiveSimulation):
 
         # Material fields: the rheological diagnostics of each phase, then its
         # radiogenic heating, which the crust carries over the length `d` from `rho_H0`
-        # at the surface while the lithosphere and the mantle carry none of it. Every
-        # stage takes `parameters.partition`, the Picard warm-up of the initial solve
-        # being what covers the velocity of zero it starts from, where every node sits
-        # at the floor of the strain rate and globalises less easily
-        formulation = prms.partition
-        log(f"Viscosity partition: {formulation}")
-        mu_material, rheol_expr = material_viscosity(
-            u, self.T, self.psi, formulation=formulation
-        )
+        # at the surface while the lithosphere and the mantle carry none of it. The
+        # partition of the strain rate is the Newton solve of the stress the mechanisms
+        # of a phase share, and the Picard warm-up of the initial solve is what covers
+        # the velocity of zero it starts from, where every node sits at the floor of the
+        # strain rate and globalises less easily
+        mu_material, rheol_expr = material_viscosity(u, self.T, self.psi)
         for field_name, expr in rheol_expr.items():
             space = W_DG0 if field_name in prms.discrete_fields else W
             field = Function(space, name=field_name)
