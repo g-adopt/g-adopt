@@ -1,6 +1,7 @@
 from numpy import inf
 
 from gadopt import *
+from gadopt.templates import AdaptiveSimulation
 
 
 class AdaptiveBaseCase(AdaptiveSimulation):
@@ -26,7 +27,7 @@ class AdaptiveBaseCase(AdaptiveSimulation):
 
         """
         # Compute diagnostics
-        self.maxchange = sqrt(assemble((self.T - self.energy_solver.T_old) ** 2 * dx))
+        self.maxchange = norm(self.T - self.energy_solver.T_old)
         energy_conservation = abs(abs(self.gd.Nu_top()) - abs(self.gd.Nu_bottom()))
 
         # Log diagnostics
@@ -82,7 +83,7 @@ class AdaptiveBaseCase(AdaptiveSimulation):
         # Function spaces
         V = VectorFunctionSpace(self.mesh, "CG", 2)
         W = FunctionSpace(self.mesh, "CG", 1)
-        Q = FunctionSpace(self.mesh, "CG", 1)
+        Q = FunctionSpace(self.mesh, "CG", 2)
         Z = MixedFunctionSpace([V, W])
 
         log(f"Number of Velocity DOF: {V.dim()}")
@@ -102,16 +103,11 @@ class AdaptiveBaseCase(AdaptiveSimulation):
         state_fields = [*self.stokes.subfunctions, self.T]
 
         if not initial:
-            # Assign the current state from the interpolated fields
-            for field in state_fields:
-                field.assign(self.fields[field.name()]["field"])
-
+            self.transfer_state(*state_fields)
             self.fields.clear()
 
-        self.fields = {
-            field.name(): {"field": field, "output": Function(field, name=field.name())}
-            for field in state_fields
-        }
+        for field in state_fields:
+            self.add_field(field.name(), field)
 
         # Boundary conditions
         temp_bcs = {
@@ -125,10 +121,6 @@ class AdaptiveBaseCase(AdaptiveSimulation):
             self.boundary.top: {"uy": 0.0},
         }
 
-        for field_name, field_specs in self.fields.items():
-            field_specs["include_in_metric"] = field_name in self.metric_fields
-            field_specs["metric_mods"] = self.metric_fields.get(field_name)
-
         # Null space
         stokes_nullspace = create_stokes_nullspace(Z)
         nullspace_args = {
@@ -140,7 +132,7 @@ class AdaptiveBaseCase(AdaptiveSimulation):
         self.tstep_adapt = TimestepAdaptor(self.time_step, u, V, maximum_timestep=0.1)
 
         # Solvers
-        approximation = BoussinesqApproximation(Ra=1e5)
+        approximation = BoussinesqApproximation(Ra=1e4)
 
         self.stokes_solver = StokesSolver(
             self.stokes,
@@ -172,8 +164,8 @@ if __name__ == "__main__":
     }
     metric_parameters = {  # For further information, refer to animate/metric.py
         "dm_plex_metric": {
-            "target_complexity": 1_000,  # Metric complexity, analogous to cell count
-            "h_min": 5e-4,  # Minimum metric magnitude (i.e. cell size)
+            "target_complexity": 1_600,  # Metric complexity, analogous to cell count
+            "h_min": 2.5e-3,  # Minimum metric magnitude (i.e. cell size)
             "h_max": 5e-2,  # Maximum metric magnitude (i.e. cell size)
             "a_max": 10.0,  # Maximum metric anisotropy (cell aspect ratio)
             "p": inf,  # Metric normalisation order

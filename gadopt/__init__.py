@@ -1,7 +1,6 @@
 from firedrake import *
 from firedrake.output import VTKFile
 
-from .adaptive_simulation import AdaptiveSimulation
 from .approximations import (
     AnelasticLiquidApproximation,
     BoussinesqApproximation,
