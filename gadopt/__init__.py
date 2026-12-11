@@ -1,6 +1,6 @@
 from firedrake import *
 
-from .adaptive_simulation import AdaptiveSimulation
+from .adaptive_simulation import *
 from .approximations import (
     AnelasticLiquidApproximation,
     BoussinesqApproximation,
@@ -43,7 +43,6 @@ from .utility import (
     LayerAveraging,
     ParameterLog,
     TimestepAdaptor,
-    function_name,
     get_boundary_ids,
     interpolate_1d_profile,
     log,

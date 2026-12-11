@@ -11,6 +11,7 @@ from collections.abc import Callable
 from pathlib import Path
 from shutil import rmtree
 from sys import float_info
+from typing import Protocol, runtime_checkable
 
 import firedrake as fd
 from animate.adapt import adapt
@@ -21,8 +22,32 @@ from ufl.indexed import Indexed
 
 from .utility import function_name, log
 
+__all__ = ["AdaptiveSimulation", "CheckpointState"]
+
 _CHECKPOINT_STATE = "gadopt_state"
 """Prefix of the attributes recording the state a restart resumes from."""
+
+
+@runtime_checkable
+class CheckpointState(Protocol):
+    """What an object a simulation holds adds to a checkpoint.
+
+    A simulation carries more across a restart than the clock and the step, and the
+    object that owns that state is what states it. `AdaptiveSimulation` reads and writes
+    the entries of every attribute of the instance that conforms to this protocol, so a
+    case states them once, where they live, rather than once on itself for each object
+    it holds. `restore_state` receives the whole of what the file held, the clock and
+    the other owners' entries among it, so an object reads the keys it stated and
+    leaves the rest.
+    """
+
+    def checkpoint_state(self) -> dict[str, float | int]:
+        """States what the object carries across a restart, keyed by its file name."""
+        ...
+
+    def restore_state(self, state: dict[str, float | int]) -> None:
+        """Reads those entries back, once the clock and the step are restored."""
+        ...
 
 
 class AdaptiveSimulation(abc.ABC):
@@ -46,6 +71,10 @@ class AdaptiveSimulation(abc.ABC):
     A simulation started from a checkpoint takes its mesh from the file and calls
     `restore` from `initialise`, instead of initialising its fields, which resumes the
     state the checkpoint holds along with its clock, time step, and iteration count.
+    What a subclass carries beyond the solutions belongs on an object it holds that
+    conforms to `CheckpointState`: `checkpoint_state` states those entries along with
+    the clock, and `restore` hands them back, so the subclass states neither method
+    itself.
 
     A typical subclass defines no `__init__`, passing the mesh and the simulation
     parameters to this constructor. A subclass that does define its own `__init__` must
@@ -208,6 +237,19 @@ class AdaptiveSimulation(abc.ABC):
 
         # Calculate initial simulation diagnostics
         self._measure = self.diagnostics(initial=True)
+
+    def _checkpoint_owners(self) -> list[CheckpointState]:
+        """Lists the attributes of the simulation that state what they carry.
+
+        The attributes are scanned rather than named, so a case hands its objects to the
+        simulation and states nothing itself.
+
+        Returns:
+          Those that conform to `CheckpointState`, in the order they were set
+        """
+        return [
+            owner for owner in vars(self).values() if isinstance(owner, CheckpointState)
+        ]
 
     def adapt_mesh(self, initial: bool = False) -> None:
         """Adapts the mesh to the fields flagged for adaptation.
@@ -376,6 +418,40 @@ class AdaptiveSimulation(abc.ABC):
         against.
         """
 
+    def checkpoint_state(self) -> dict[str, float | int]:
+        """States what a restart reads back beyond the solutions themselves.
+
+        The clock, the time step, and the step are what every restart needs, and each
+        attribute of the instance that conforms to `CheckpointState` adds what it owns,
+        so a case writes no hook of its own. The write and the read both go through this
+        method, so a file states exactly the keys the instance states, each as an
+        attribute of the file under `gadopt_state_`, which carries the type of its value.
+
+        Returns:
+          The state, keyed by the name it is written under
+
+        Raises:
+          ValueError:
+            An owner states a key that the simulation or an earlier owner already
+            states, which would otherwise overwrite it unseen
+        """
+        state = {
+            "time": float(self.time),
+            "time_step": float(self.time_step),
+            "step": int(self.step),
+        }
+        for owner in self._checkpoint_owners():
+            stated = owner.checkpoint_state()
+            clash = stated.keys() & state.keys()
+            if clash:
+                raise ValueError(
+                    f"{type(owner).__name__} states {sorted(clash)}, already stated by "
+                    "the simulation or an earlier owner"
+                )
+            state.update(stated)
+
+        return state
+
     def diagnostics(self, initial: bool = False) -> float | None:
         """Computes simulation diagnostics.
 
@@ -465,24 +541,29 @@ class AdaptiveSimulation(abc.ABC):
 
         The solutions are assigned into the functions `set_up` built, so that the
         solvers and the diagnostics of the subclass keep reading the objects they were
-        given, while the clock and the time step come from the state `write_checkpoint`
-        records in the attributes of the file, and the counters naming the checkpoint
-        and output files follow from them. The first block of a restart is shortened,
-        so that its remesh lands on the step the run being continued remeshed at,
-        which keeps a replay faithful, and `run` restores the block length afterwards.
+        given, while the state `write_checkpoint` records in the attributes of the file
+        restores the clock, the time step, and the step, and then reaches
+        `restore_state` of the objects it holds for whatever else they own. The counters
+        naming the checkpoint and output files follow from them. The first block of a
+        restart is shortened, so that its remesh lands on the step the run being
+        continued remeshed at, which keeps a replay faithful, and `run` restores the
+        block length afterwards.
 
         A subclass calls this from `initialise`, once `set_up` has run, instead of
         initialising its fields and driving its initial solve.
 
         """
-        names = ("time", "time_step", "step")
         with fd.CheckpointFile(self.restart_file, "r") as checkpoint:
             for solution in self.solutions:
                 solution.assign(checkpoint.load_function(self.mesh, solution.name()))
 
+            # The file states the keys it holds, so a checkpoint written before an
+            # owner stated one resumes without it rather than failing on it
+            prefix = f"{_CHECKPOINT_STATE}_"
             state = {
-                name: float(checkpoint.get_attr("/", f"{_CHECKPOINT_STATE}_{name}"))
-                for name in names
+                key[len(prefix) :]: value
+                for key, value in checkpoint.h5pyfile.attrs.items()
+                if key.startswith(prefix)
             }
 
         self.time.assign(state["time"])
@@ -506,6 +587,10 @@ class AdaptiveSimulation(abc.ABC):
             f"t={float(self.time) / self.time_normalisation:.3f}, step {self.step}, "
             f"dt={float(self.time_step) / self.time_normalisation:.6g}"
         )
+
+        # After the clock, so that an owner reading it here states the resumed time
+        for owner in self._checkpoint_owners():
+            owner.restore_state(state)
 
     def run(
         self,
@@ -714,10 +799,12 @@ class AdaptiveSimulation(abc.ABC):
 
         Each entry of `solutions` is stored under its name. Subclasses choose the
         granularity: a mixed function is checkpointed as a single entry, and scalar
-        fields as individual ones. The model time, the time step, and the iteration
-        count go in attributes of the file, prefixed `gadopt_state_`, since a restart
-        needs them and the mesh and the solutions do not carry them. The file is named
-        after `checkpoint_counter`, which the method increments.
+        fields as individual ones. The state `checkpoint_state` returns goes in
+        attributes of the file, prefixed `gadopt_state_`, since a restart needs it and
+        the mesh and the solutions do not carry it: the base states the clock, the time
+        step, and the step, and the objects it holds that conform to `CheckpointState`
+        add whatever else they own. The file is named after `checkpoint_counter`, which
+        the method increments.
 
         Args:
           initial:
@@ -741,12 +828,7 @@ class AdaptiveSimulation(abc.ABC):
 
             # An attribute is written by every rank, as the entries of the file are, and
             # carries the type of its value, so the step stays an integer
-            state = {
-                "time": float(self.time),
-                "time_step": float(self.time_step),
-                "step": int(self.step),
-            }
-            for name, value in state.items():
+            for name, value in self.checkpoint_state().items():
                 checkpoint.set_attr("/", f"{_CHECKPOINT_STATE}_{name}", value)
 
         self.checkpoint_counter += 1
