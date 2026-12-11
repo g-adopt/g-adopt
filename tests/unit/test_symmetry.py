@@ -57,8 +57,8 @@ meshes = {
     "3D-extruded": fd.ExtrudedMesh(mesh2dquad, N),
     "3D-extruded-prism": fd.ExtrudedMesh(mesh2dtri, N),
     "2D-cylinder": fd.ExtrudedMesh(mesh1dcircle, N),
-    "3D-cubed-sphere": fd.ExtrudedMesh(mesh2dcs, N),
-    "3D-icosahedral-sphere": fd.ExtrudedMesh(mesh2dico, N)
+    "3D-cubed-sphere": fd.ExtrudedMesh(mesh2dcs, N, extrusion_type="radial"),
+    "3D-icosahedral-sphere": fd.ExtrudedMesh(mesh2dico, N, extrusion_type="radial")
 }
 
 
