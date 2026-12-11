@@ -561,7 +561,7 @@ class AdaptiveSimulation(abc.ABC):
             # owner stated one resumes without it rather than failing on it
             prefix = f"{_CHECKPOINT_STATE}_"
             state = {
-                key[len(prefix) :]: value
+                key.removeprefix(prefix): value
                 for key, value in checkpoint.h5pyfile.attrs.items()
                 if key.startswith(prefix)
             }
