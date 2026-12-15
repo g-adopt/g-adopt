@@ -93,6 +93,88 @@ def _continental_geotherm(depth: Expr) -> Expr:
     )
 
 
+def _overriding_plate_edge() -> float:
+    """States where the overriding-plate phases stop, in the units of `domain_dims`.
+
+    The crustal layers and the continental lithosphere span the trench to
+    `parameters.overriding_plate_margin` short of the right boundary, and the
+    continental geotherm passes to the ocean at that edge, so both read the coordinate
+    from here rather than recomputing it: a thermal structure ending where the phases do
+    not would state a continent of another width. Reading it checks the margin first,
+    and `initial_temperature` reads it before `initial_level_sets` builds the phases, so
+    a margin that leaves no room is reported before the temperature has used it.
+
+    Returns:
+      The right edge of the overriding-plate phases
+
+    Raises:
+      ValueError: `parameters.overriding_plate_margin` is negative, or leaves no room
+        between the trench and the right boundary
+    """
+    domain_width = prms.domain_dims[0]
+    if not 0.0 <= prms.overriding_plate_margin < domain_width - prms.trench_coords[0]:
+        raise ValueError(
+            "overriding_plate_margin must be non-negative and leave room between the "
+            f"trench and the right boundary, not {prms.overriding_plate_margin!r}."
+        )
+
+    return domain_width - prms.overriding_plate_margin
+
+
+def _overriding_plate_temperature(x: Expr, depth: Expr) -> Expr:
+    """Evaluates the temperature of the overriding plate, continent fading into ocean.
+
+    The continental lithosphere ends at the edge of the overriding-plate phases, which
+    the background phase fills beyond, and the ocean that takes over there is a plate of
+    `parameters.age_overriding` cooling from `T_surf` at the surface to `T_pot` below
+    the lithosphere. Both structures state `T_surf` at the surface and `T_pot` at the
+    base of the lithosphere, so the passage between them vanishes at both ends and
+    states its whole contrast across the middle of the lithosphere, where the plate's
+    own cooling runs up to half of `T_pot - T_surf` hotter than the geotherm, the
+    radiogenic crust holding the latter cold until the base of the lithosphere takes it
+    to `T_pot`. It is still a passage rather than a step: the geotherm holds to
+    `parameters.overriding_plate_taper_width` of the edge and reaches the ocean at it,
+    the cubic of the fraction leaving both ends of it with a vanishing slope. It sits
+    inside the continent rather than in the margin beyond, so a margin narrower than the
+    taper narrows the strip the background fills without sharpening the step the taper
+    replaces.
+
+    Args:
+      x:
+        The horizontal coordinate
+      depth:
+        The depth below the surface, in the units of `domain_dims`
+
+    Returns:
+      The temperature in Kelvin
+
+    Raises:
+      ValueError: `parameters.overriding_plate_taper_width` is negative, or wider than
+        the continent between the trench and the edge
+    """
+    edge = _overriding_plate_edge()
+    width = prms.overriding_plate_taper_width
+    if not 0.0 <= width <= edge - prms.trench_coords[0]:
+        raise ValueError(
+            "overriding_plate_taper_width must be non-negative and fit inside the "
+            f"continent, which spans {edge - prms.trench_coords[0]:g}, not {width:g}."
+        )
+    if width == 0.0 or prms.overriding_plate_margin == 0.0:
+        # A vanishing width states the step the taper replaces, and a margin of zero
+        # leaves no edge inside the domain for the geotherm to pass at
+        return _continental_geotherm(depth)
+
+    ocean = _half_space_cooling_model(
+        prms.T_surf, prms.T_pot, depth, prms.kappa, prms.age_overriding
+    )
+    # The fraction of the taper the point sits at, held to its ends so that the geotherm
+    # applies inside it and the ocean beyond
+    fraction = fd.min_value(fd.max_value((x - (edge - width)) / width, 0.0), 1.0)
+    share = fraction * fraction * (3.0 - 2.0 * fraction)
+
+    return (1.0 - share) * _continental_geotherm(depth) + share * ocean
+
+
 def _half_space_cooling_model(
     T_cold: float, T_hot: float, depth: Expr, kappa: float, age: float | Expr
 ) -> Expr:
@@ -134,11 +216,13 @@ def initial_temperature(
     The incoming plate follows a half-space cooling model of age `age_plate`, bent along
     the slab whose surface is the annulus of radius `ann_outer_radius` swept from the
     trench down to `slab_tip_angle`. The overriding plate follows a half-space cooling
-    model of age `age_overriding` when `overriding_plate` is "ocean", and the
-    steady-state geotherm of `_continental_geotherm` when it is "continent". The three
-    regions are combined with conditions: the incoming plate covers everything left of
-    the trench, while to its right the slab, where present, replaces the overriding
-    plate. The result is scaled to the dimensionless units of
+    model of age `age_overriding` when `overriding_plate` is "ocean", and the radiogenic
+    geotherm when it is "continent", that geotherm passing to a plate of
+    `age_overriding` over `parameters.overriding_plate_taper_width` at the edge of the
+    crustal and lithospheric phases, which lies `overriding_plate_margin` short of the
+    right boundary. The three regions are combined with conditions: the incoming plate
+    covers everything left of the trench, while to its right the slab, where present,
+    replaces the overriding plate. The result is scaled to the dimensionless units of
     `parameters.temperature_scaling`, then smoothed when `smoothing_params` is given.
 
     Args:
@@ -185,7 +269,11 @@ def initial_temperature(
                 (prms.domain_dims[0] - x) / hsr_overriding,
             )
         case "continent":
-            T_overriding = _continental_geotherm(depth)
+            # The continental lithosphere ends where the overriding-plate phases do:
+            # the ocean of `parameters.age_overriding` takes over beyond that edge, and
+            # the geotherm reaches it over `parameters.overriding_plate_taper_width`
+
+            T_overriding = _overriding_plate_temperature(x, depth)
         case _:
             raise ValueError(
                 "overriding_plate must be 'ocean' or 'continent', not "
@@ -246,9 +334,11 @@ def _shapely_interface(
     The polygon outline is split into the material interface, that is the portion of the
     outline that does not lie on the domain boundary and from which the signed distance
     is computed, and the remaining vertices, which close the enclosed region along the
-    domain boundary. The split is inferred from the geometry rather than from the vertex
-    ordering of Shapely's rings, which depends on the operations that generated them.
-    Only the exterior ring is considered, so a polygon with holes is rejected.
+    domain boundary. An outline that lies entirely inside the domain, which the margin
+    leaves for each phase beneath the one at the surface, closes itself, and the polygon
+    states the whole of it. The split is inferred from the geometry rather than from the
+    vertex ordering of Shapely's rings, which depends on the operations that generated
+    them. Only the exterior ring is considered, so a polygon with holes is rejected.
 
     Args:
       polygon:
@@ -292,13 +382,25 @@ def _shapely_interface(
     # A polygon segment lies on the domain boundary when both of its vertices do, so the
     # interface is the longest run of segments off the boundary and the split is cyclic
     segments_on_boundary = on_boundary & np.roll(on_boundary, -1)
+    if not segments_on_boundary.any():
+        # The outline touches no boundary, so it closes itself and the polygon states
+        # the whole of it, which the closed-interface path reads from `contains` alone;
+        # the split below would otherwise close the ring through a vertex repeated for
+        # it
+        assign_level_set_values(
+            psi, epsilon, interface_geometry="shapely", interface=polygon
+        )
+
+        return
+
     start, n_interface_segments = longest_run(~segments_on_boundary)
 
     # Rotating the vertices so that the interface comes first turns that split into two
     # slices. The rotated ring visits every vertex once and then repeats its first one,
     # which closes it: the interface takes the vertices of its own segments, and the
-    # boundary run takes those left before the repeat. That repeat also closes the
-    # interface itself when it spans the whole outline
+    # boundary run takes those left before the repeat. A boundary run of one segment
+    # leaves no vertex of its own, and the interface's first vertex, which lies on the
+    # boundary, stands in for it to close the outline
     rolled = coords[(start + np.arange(n_vertices + 1)) % n_vertices]
     n_interface_vertices = n_interface_segments + 1
     interface_coords = rolled[:n_interface_vertices]
@@ -329,14 +431,23 @@ def _material_geometries() -> dict[str, tuple[sl.Polygon, tuple[float, float]]]:
     continental lithosphere are stacked downwards from the surface, each spanning from
     the surface down to its own depth minus the phases above it, so that a phase omitted
     from `parameters.materials` is absorbed by the phase below it rather than leaving a
-    gap in the material map.
+    gap in the material map. They extend laterally from the trench to
+    `parameters.overriding_plate_margin` short of the right boundary, the background
+    phase filling the strip beyond; a phase that no longer touches the domain boundary,
+    such as the lower crust, then has a closed interface.
 
     Returns:
       A dictionary keyed by material name, holding the Shapely polygon outlining the
-      phase and the coordinates of its plate corner, that is the vertex where the
-      interface meets the domain boundary and the phase begins
+      phase and the coordinates of its plate corner, a vertex of the polygon that
+      identifies it: where the interface meets the domain boundary and the phase begins,
+      or the top right corner of a phase that lies inside the domain
+
+    Raises:
+      ValueError: a layer is not a single polygon, or `_overriding_plate_edge`, which
+        states the margin this reads, leaves no room between the trench and the right
+        boundary
     """
-    domain_width, domain_height = prms.domain_dims
+    domain_height = prms.domain_dims[1]
     trench_x, trench_y = prms.trench_coords
 
     ann_outer_circle = sl.Point(prms.ann_centre).buffer(
@@ -368,31 +479,35 @@ def _material_geometries() -> dict[str, tuple[sl.Polygon, tuple[float, float]]]:
             surface_plate.union(annulus.intersection(slab_tip_triangle)),
             (0.0, trench_y),
         )
-
     # Crustal layers and continental lithosphere, stacked downward from the surface. The
     # depths, rather than the declaration order of `layer_depths`, define the stack that
-    # the loop below walks, so that a phase declared out of order cannot break it
+    # the loop below walks, so that a phase declared out of order cannot break it. They
+    # end `overriding_plate_margin` short of the right boundary, so that below the
+    # surface their right side is an interface rather than a stretch of the domain
+    # boundary
+    x_end = _overriding_plate_edge()
     depth_above = 0.0
     for material in sorted(
         (phase for phase in prms.layer_depths if phase in prms.materials),
         key=prms.layer_depths.get,
     ):
         polygon = sl.box(
-            trench_x,
-            domain_height - prms.layer_depths[material],
-            domain_width,
-            domain_height,
+            trench_x, domain_height - prms.layer_depths[material], x_end, domain_height
         )
         if depth_above:  # Remove the phases stacked above this one
             polygon = polygon.difference(
-                sl.box(
-                    trench_x, domain_height - depth_above, domain_width, domain_height
-                )
+                sl.box(trench_x, domain_height - depth_above, x_end, domain_height)
             )
-        geometries[material] = (
-            polygon.difference(ann_outer_circle),
-            (domain_width, domain_height - depth_above),
-        )
+        polygon = polygon.difference(ann_outer_circle)
+        if not isinstance(polygon, sl.Polygon) or polygon.is_empty:
+            raise ValueError(
+                f"The {material} geometry is not a single polygon "
+                f"({polygon.geom_type}). Check layer_depths, overriding_plate_margin, "
+                "and the annulus radius."
+            )
+        # The top right corner of the phase, on the right boundary when
+        # `overriding_plate_margin` is zero and inside the domain otherwise
+        geometries[material] = (polygon, (x_end, domain_height - depth_above))
         depth_above = prms.layer_depths[material]
 
     return geometries
