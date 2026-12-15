@@ -11,6 +11,7 @@ from rheology import (
     deviatoric_stress,
     per_second,
     plastic_deformation,
+    shared_creep_laws,
     strain_rate_invariant,
     viscosity_strain_rate_balance,
     yield_strength,
@@ -50,7 +51,7 @@ def _mantle_blend(
     depth: Expr,
     psi: list[fd.Function],
     upper: dict[str, float | Expr],
-    lower: dict[str, float | Expr],
+    lower: dict[str, float | Expr] | Expr,
     interface: str,
 ) -> Expr:
     """Blends a value of each material phase over the phases, mantle by mantle.
@@ -62,6 +63,12 @@ def _mantle_blend(
     deformation mechanism, whose tags are categorical and must not be blended, follows
     the same arrangement.
 
+    A lower mantle that states one value for every phase, which a mantle of a single set
+    of creep laws yields, blends the upper mantle alone and selects the lower one after
+    the blend. The choice is pointwise either way, so the value is the one the
+    entry-per-phase form states, while the level sets do not enter the value the lower
+    mantle states.
+
     Args:
       depth:
         The depth below the surface
@@ -70,13 +77,19 @@ def _mantle_blend(
       upper:
         The value of each material phase in the upper mantle
       lower:
-        The value of each material phase in the lower mantle
+        The value of each material phase in the lower mantle, or the one value every
+        phase shares there
       interface:
         How `material_field` blends one phase into the next
 
     Returns:
       The field of the property across the domain
     """
+    if not isinstance(lower, dict):
+        return fd.conditional(
+            depth <= prms.depth_lower_mantle, _blend(psi, upper, interface), lower
+        )
+
     material_values = {
         material: fd.conditional(
             depth <= prms.depth_lower_mantle, upper[material], lower[material]
@@ -85,6 +98,58 @@ def _mantle_blend(
     }
 
     return _blend(psi, material_values, interface)
+
+
+def _material_bounds(psi: list[fd.Function]) -> dict[str, float | Expr]:
+    """States the bounds the viscosity is clipped to, blending those stated per phase.
+
+    A bound stated as a number applies to every phase, and the level sets do not enter
+    it. A bound stated per phase is blended by `material_field`, and has to state
+    one for every phase the run includes: a phase without a bound would otherwise
+    take the bound of another, which is the mistake this check reports.
+
+    Args:
+      psi:
+        The level-set fields, one per material phase excluding the background phase
+
+    Returns:
+      The `minimum` and `maximum` the viscosity is clipped to
+
+    Raises:
+      ValueError: A bound stated per phase omits a phase the run includes
+    """
+    bounds = {}
+    for bound, values in prms.eta_bounds.items():
+        if not isinstance(values, dict):
+            bounds[bound] = values
+            continue
+
+        missing = [material for material in prms.materials if material not in values]
+        if missing:
+            raise ValueError(
+                f"The {bound} viscosity bound omits {missing}, and a bound stated per "
+                "phase states one for every phase: state the bound of each of them, or "
+                "one number for all of them."
+            )
+        bounds[bound] = _blend(psi, values, "geometric")
+
+    return bounds
+
+
+def _shared_value(values: dict[str, float | Expr], shared: bool) -> dict | Expr:
+    """States the value of each phase, as one value every phase shares.
+
+    Args:
+      values:
+        The value of each material phase
+      shared:
+        Whether every phase of the mantle states one value, which collapses the
+        dictionary to it
+
+    Returns:
+      The value of each material phase, or the one value every phase shares
+    """
+    return next(iter(values.values())) if shared else values
 
 
 def material_heat_production(mesh: fd.MeshGeometry, psi: list[fd.Function]) -> Expr:
@@ -158,17 +223,17 @@ def material_viscosity(
         + weighted_depth * prms.distance_scale * prms.adiab_grad
     )
 
-    eta_bounds = {
-        bound: _blend(psi, material_bounds, "geometric")
-        for bound, material_bounds in prms.eta_bounds.items()
-    }
+    eta_bounds = _material_bounds(psi)
 
     eta_viscous = viscosity_strain_rate_balance(
         epsilon_dot, lith_pres, T_full, prms.viscous_creep_params, eta_bounds
     )
 
     # The effective viscosity of each phase, its upper and lower mantle entries blended
-    # where the phase crosses `parameters.depth_lower_mantle`
+    # where the phase crosses `parameters.depth_lower_mantle`. A lower mantle that
+    # states one set of creep laws states one entry for every phase, which the blend
+    # takes as a single value
+    shared_lower = shared_creep_laws(prms.viscous_creep_params["lower"])
     eta_viscous_effective = {
         mantle: {
             material: eta_viscous[mantle][material]["effective"]
@@ -177,7 +242,11 @@ def material_viscosity(
         for mantle in ["upper", "lower"]
     }
     eta_viscous_effective_material = _mantle_blend(
-        depth, psi, **eta_viscous_effective, interface="geometric"
+        depth,
+        psi,
+        eta_viscous_effective["upper"],
+        _shared_value(eta_viscous_effective["lower"], shared_lower),
+        interface="geometric",
     )
 
     # The yield strength the friction law of each phase states, and the plastic
@@ -202,7 +271,7 @@ def material_viscosity(
         eta_material = eta_viscous_effective_material
 
     # The mechanism that governs each phase in each mantle, then the ones the blend puts
-    # in place
+    # in place, of which a shared lower mantle leaves one for every phase
     def_mech = {
         mantle: {
             material: active_deformation(
@@ -217,7 +286,11 @@ def material_viscosity(
         for mantle, material_laws in eta_viscous.items()
     }
     def_mech_material = _mantle_blend(
-        depth, psi, def_mech["upper"], def_mech["lower"], "sharp"
+        depth,
+        psi,
+        def_mech["upper"],
+        _shared_value(def_mech["lower"], shared_lower),
+        "sharp",
     )
 
     # The diagnostic reports the deviatoric stress in the units of the rheology, that
