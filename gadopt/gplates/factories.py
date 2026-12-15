@@ -10,7 +10,6 @@ classes, which hold the defaults. Once initialised or assigned, the factory
 objects will refuse reassignment.
 """
 
-import inspect
 from functools import cached_property
 
 from .connectors import ScalarFieldConnector
@@ -29,14 +28,6 @@ __all__ = [
     "PolygonConnectorFactory",
 ]
 
-# The settings a factory may forward: the keyword-only parameters of the
-# connector, which excludes the source and the output that the factory supplies.
-_CONNECTOR_KEYWORDS = frozenset(
-    name
-    for name, parameter in inspect.signature(ScalarFieldConnector.__init__).parameters.items()
-    if parameter.kind is inspect.Parameter.KEYWORD_ONLY
-)
-
 
 class ConnectorFactory:
     """Create linked source, indicator, and geotherm connectors.
@@ -53,10 +44,6 @@ class ConnectorFactory:
         **connector_kwargs: Keyword arguments for every
             ``ScalarFieldConnector`` this factory creates: ``mesh``,
             ``interpolation`` and ``gc_collect_frequency``.
-
-    Raises:
-        TypeError: If a keyword in ``connector_kwargs`` is not a keyword of
-            ``ScalarFieldConnector``.
 
     Examples:
         >>> factory = ConnectorFactory()
@@ -80,11 +67,6 @@ class ConnectorFactory:
         geotherm_output_class: type[OutputStrategy] | None = None,
         **connector_kwargs,
     ):
-        if unknown := connector_kwargs.keys() - _CONNECTOR_KEYWORDS:
-            raise TypeError(
-                f"Unknown ScalarFieldConnector keywords {sorted(unknown)}; "
-                f"expected some of {sorted(_CONNECTOR_KEYWORDS)}."
-            )
         self._source_class = source_class
         self._output_class = output_class
         self._geotherm_output_class = geotherm_output_class
