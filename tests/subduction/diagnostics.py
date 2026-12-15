@@ -33,6 +33,9 @@ import parameters as prms
 from trench import convergence_peak, level_set_outcrop
 # isort: on
 
+_SURFACE_FLOW_SHARE = 0.2
+"""Share of the peak speed the top boundary must carry before it states a flow."""
+
 _TRENCH_REFERENCES = {
     "_reference_level_set": "trench_reference_level_set",
     "_reference_velocity": "trench_reference_velocity",
@@ -483,11 +486,23 @@ class SubductionDiagnostics:
         The fall is measured over `parameters.trench_span` of the boundary, which
         `trench.convergence_peak` states the reason for.
 
+        A boundary that is barely moving states the elements rather than a flow, and the
+        steepest fall of what it states is wherever their wobble peaks. The first frame
+        of a run is the one that reads so: the initial solve starts from rest, and the
+        surface it leaves carries a small fraction of the peak speed of the domain. The
+        estimate therefore waits for the spread of the boundary's horizontal velocity to
+        reach `_SURFACE_FLOW_SHARE` of that peak, which the frames of a flow that has
+        started exceed several times over.
+
         Returns:
           The horizontal coordinate of the plate boundary, in the units of
           `domain_dims`, or `None` when the surface shows no convergence away from its
-          own boundaries
+          own boundaries, or carries too little of the flow for its decline to state
+          anything
         """
         profile = self._profile(self.simulation.stokes.subfunctions[0][0])
+        spread = np.ptp([value for _, value in profile])
+        if spread < _SURFACE_FLOW_SHARE * self.geodynamical.max(self.speed):
+            return None
 
         return convergence_peak(profile, self.prms.trench_span)
