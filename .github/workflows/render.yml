@@ -18,7 +18,7 @@ on:
 
 jobs:
   render:
-    uses: g-adopt/workflows/.github/workflows/gadopt-render.yml@test
+    uses: g-adopt/workflows/.github/workflows/gadopt-render.yml@main
     with:
       target_container: ${{ inputs.target_container }}
       trigger: ${{ inputs.trigger }}
