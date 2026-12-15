@@ -3,9 +3,9 @@ import gadopt
 import gmsh
 import tempfile
 import pytest
+import weakref
 
 import numpy as np
-from typing import Literal
 from numbers import Number
 from unittest.mock import Mock, patch
 
@@ -67,99 +67,80 @@ annulus_mesh_diag_params = [
 scalar_diags = []
 vector_diags = []
 for diag in square_2by2_mesh_diag_params:
-    scalar_diags.append(("square",) + diag)
+    scalar_diags.append(("square_mesh",) + diag)
     scalar_diags.append(
-        ("multiple_boundary", diag[0], equivalent_boundaries[diag[1]], diag[2])
+        ("multiple_boundary_mesh", diag[0], equivalent_boundaries[diag[1]], diag[2])
     )
     if diag[0] in takes_dim:
-        vector_diags.append(("square",) + diag)
+        vector_diags.append(("square_mesh",) + diag)
         vector_diags.append(
-            ("multiple_boundary", diag[0], equivalent_boundaries[diag[1]], diag[2])
+            ("multiple_boundary_mesh", diag[0], equivalent_boundaries[diag[1]], diag[2])
         )
 for diag in annulus_mesh_diag_params:
-    scalar_diags.append(("annulus",) + diag)
+    scalar_diags.append(("large_annulus_mesh",) + diag)
     if diag[0] in takes_dim:
-        vector_diags.append(("annulus",) + diag)
+        vector_diags.append(("large_annulus_mesh",) + diag)
 
 
-def get_mesh(
-    mtype: Literal["square", "annulus", "multiple_boundary"],
-    nx: int = 10,
-    ny: int = 10,
-    L: int = 1,
-    rmin: int = 1,
-    ncells: int = 2048,
-    nlayers: int = 256,
-) -> fd.MeshGeometry:
-    """Return a square or annulus mesh
-
-    Return a square mesh described by the `nx`, `ny` and `L` args, or an annulus mesh
-    described by the `L`, `ncells` and `nlayers` args. The `multiple_boundary` option
-    creates an L x L square mesh with two boundary ids on each side.
-
-    In each case, the arguments
-    corresponding to the mesh type not selected is ignored.
-
-
-    Args:
-        mtype: Mesh type, "square", "annulus" or "multiple_boundary"
-        nx: The number of cells in the x direction. Defaults to 10.
-        ny: The number of cells in the y direction. Defaults to 10.
-        L: The extent in the x and y directions. Defaults to 1.
-        rmin: Radius of inner ring of annulus. Defaults to 1.
-        ncells: Number of cells on the initial 1D circle surface mesh. Defaults to 2048.
-        nlayers: Number of layers to extruded the 1D circle surface mesh. Defaults to 256.
-
-    Raises:
-        ValueError: If mesh is neither "square" nor "annulus"
-
-    Returns:
-        Either a square or annulus Firedrake mesh
-    """
-    match mtype:
-        case "square":
-            mesh = fd.SquareMesh(nx, ny, L)
-            mesh.cartesian = True
-        case "annulus":
-            mesh1d = fd.CircleManifoldMesh(ncells, radius=rmin, degree=2)
-            mesh = fd.ExtrudedMesh(mesh1d, layers=nlayers, extrusion_type="radial")
-            mesh.cartesian = False
-        case "multiple_boundary":
-            gmsh.initialize()
-            lc = L / nx
-            gmsh.model.geo.addPoint(0, 0, 0, lc, 1)
-            gmsh.model.geo.addPoint(L / 2, 0, 0, lc, 2)
-            gmsh.model.geo.addPoint(L, 0, 0, lc, 3)
-            gmsh.model.geo.addPoint(L, L / 2, 0, lc, 4)
-            gmsh.model.geo.addPoint(L, L, 0, lc, 5)
-            gmsh.model.geo.addPoint(L / 2, L, 0, lc, 6)
-            gmsh.model.geo.addPoint(0, L, 0, lc, 7)
-            gmsh.model.geo.addPoint(0, L / 2, 0, lc, 8)
-            for i in range(1, 9):
-                gmsh.model.geo.addLine(i, (i) % 8 + 1, i)
-            gmsh.model.geo.addCurveLoop([1, 2, 3, 4, 5, 6, 7, 8], 9)
-            gmsh.model.geo.addPlaneSurface([9], 10)
-            for i in range(1, 9):
-                gmsh.model.geo.addPhysicalGroup(1, [i], 10 * i + 1)
-            gmsh.model.geo.addPhysicalGroup(2, [10], 91)
-            gmsh.model.geo.synchronize()
-            gmsh.model.mesh.generate(2)
-            with tempfile.NamedTemporaryFile(suffix=".msh") as f:
-                gmsh.write(f.name)
-                gmsh.finalize()
-                mesh = fd.Mesh(f.name)
-            mesh.cartesian = True
-        case _:
-            raise ValueError(f"Don't know {mtype} mesh")
+@pytest.fixture(scope="module")
+def square_mesh():
+    mesh = fd.SquareMesh(10, 10, 2)
+    mesh.cartesian = True
     return mesh
 
 
-def test_unregistered_function():
+@pytest.fixture(scope="module")
+def large_annulus_mesh():
+    mesh1d = fd.CircleManifoldMesh(2048, radius=1, degree=2)
+    mesh = fd.ExtrudedMesh(mesh1d, layers=256, extrusion_type="radial")
+    mesh.cartesian = False
+    return mesh
+
+
+@pytest.fixture(scope="module")
+def small_annulus_mesh():
+    mesh1d = fd.CircleManifoldMesh(64, radius=1, degree=2)
+    mesh = fd.ExtrudedMesh(mesh1d, layers=8, extrusion_type="radial")
+    mesh.cartesian = False
+    return mesh
+
+
+@pytest.fixture(scope="module")
+def multiple_boundary_mesh():
+    gmsh.initialize()
+    L = 2
+    lc = L / 10
+    gmsh.model.geo.addPoint(0, 0, 0, lc, 1)
+    gmsh.model.geo.addPoint(L / 2, 0, 0, lc, 2)
+    gmsh.model.geo.addPoint(L, 0, 0, lc, 3)
+    gmsh.model.geo.addPoint(L, L / 2, 0, lc, 4)
+    gmsh.model.geo.addPoint(L, L, 0, lc, 5)
+    gmsh.model.geo.addPoint(L / 2, L, 0, lc, 6)
+    gmsh.model.geo.addPoint(0, L, 0, lc, 7)
+    gmsh.model.geo.addPoint(0, L / 2, 0, lc, 8)
+    for i in range(1, 9):
+        gmsh.model.geo.addLine(i, (i) % 8 + 1, i)
+    gmsh.model.geo.addCurveLoop([1, 2, 3, 4, 5, 6, 7, 8], 9)
+    gmsh.model.geo.addPlaneSurface([9], 10)
+    for i in range(1, 9):
+        gmsh.model.geo.addPhysicalGroup(1, [i], 10 * i + 1)
+    gmsh.model.geo.addPhysicalGroup(2, [10], 91)
+    gmsh.model.geo.synchronize()
+    gmsh.model.mesh.generate(2)
+    with tempfile.NamedTemporaryFile(suffix=".msh") as f:
+        gmsh.write(f.name)
+        gmsh.finalize()
+        mesh = fd.Mesh(f.name)
+    mesh.cartesian = True
+    return mesh
+
+
+def test_unregistered_function(square_mesh):
     """
     Ensure that a function that has not been registered with a diagnostic object
     raises a Key Error if diagnostics are requested on that function.
     """
-    mesh = get_mesh("square")
+    mesh = square_mesh
     F = fd.FunctionSpace(mesh, "CG", 1)
     f = fd.Function(F)
     g = fd.Function(F)
@@ -168,13 +149,13 @@ def test_unregistered_function():
         diags.integral(g)
 
 
-def test_mixed_function():
+def test_mixed_function(square_mesh):
     """
     Ensure that, if a mixed function is passed to a diagnostic object, the
     subfunctions are stored with the correct <name>_<index> attribute name and that
     attempting to access the mixed function raises an AttributeError
     """
-    mesh = get_mesh("square")
+    mesh = square_mesh
     F = fd.FunctionSpace(mesh, "CG", 1)
     G = fd.FunctionSpace(mesh, "CG", 1)
     FG = fd.MixedFunctionSpace((F, G))
@@ -186,12 +167,12 @@ def test_mixed_function():
         diags.fg
 
 
-def test_component_of_scalar():
+def test_component_of_scalar(square_mesh):
     """
     Ensure that a attempting to retrieve a component of a scalar function raises a
     TypeError
     """
-    mesh = get_mesh("square")
+    mesh = square_mesh
     F = fd.FunctionSpace(mesh, "CG", 1)
     f = fd.Function(F)
     diags = gadopt.BaseDiagnostics(quad_degree=4, f=f)
@@ -200,12 +181,10 @@ def test_component_of_scalar():
 
 
 @pytest.mark.parametrize(
-    "mesh_type,boundary_id",
-    [("square", "top"), ("annulus", 1), ("multiple_boundary", 1)],
+    "mesh,boundary_id",
+    [("square_mesh", "top"), ("small_annulus_mesh", 1), ("multiple_boundary_mesh", 1)],
 )
-def test_unknown_boundary(
-    mesh_type: Literal["square", "annulus", "multiple_boundary"], boundary_id: int | str
-):
+def test_unknown_boundary(mesh: str, boundary_id: int | str, request):
     """
     Ensure that a KeyError is raised when diagnostics are requested on a non-existent
     boundary ID.
@@ -214,7 +193,7 @@ def test_unknown_boundary(
         mesh_type: The mesh type to use (`square`, `annulus` or `multiple_boundary`)
         boundary_id: The boundary ID to test - note, should not exist on the mesh
     """
-    mesh = get_mesh(mesh_type)
+    mesh = request.getfixturevalue(mesh)
     F = fd.FunctionSpace(mesh, "CG", 1)
     f = fd.Function(F)
     diags = gadopt.BaseDiagnostics(quad_degree=4, f=f)
@@ -222,12 +201,12 @@ def test_unknown_boundary(
         diags._check_boundary_id(f, boundary_id)
 
 
-def test_function_extraction():
+def test_function_extraction(small_annulus_mesh):
     """
     Test the ability of _extract_functions to extract the base Firedrake function
     from an arbitrary UFL Form.
     """
-    mesh = get_mesh("annulus")
+    mesh = small_annulus_mesh
     F = fd.VectorFunctionSpace(mesh, "CG", 1)
     f = fd.Function(F)
     vc = gadopt.utility.vertical_component(f)
@@ -235,13 +214,15 @@ def test_function_extraction():
 
 
 @pytest.mark.parametrize(
-    "mesh_type,bottom_id,top_id",
+    "mesh,bottom_id,top_id",
     [
-        ("square", 3, 4),
-        ("annulus", "bottom", "top"),
+        ("square_mesh", 3, 4),
+        ("small_annulus_mesh", "bottom", "top"),
     ],
 )
-def test_u_vertical_matches_upward_component(mesh_type, bottom_id, top_id):
+def test_u_vertical_matches_upward_component(
+    mesh: str, bottom_id: int | str, top_id: int | str, request: pytest.FixtureRequest
+):
     """
     Test that GeodynamicalDiagnostics.u_vertical returns the velocity
     component parallel to the upward normal.
@@ -249,7 +230,8 @@ def test_u_vertical_matches_upward_component(mesh_type, bottom_id, top_id):
     On a Cartesian mesh this is the vertical component. On an annulus mesh
     this is the radial component.
     """
-    mesh = get_mesh(mesh_type, L=2)
+    # mesh = get_mesh(mesh_type, L=2)
+    mesh = request.getfixturevalue(mesh)
     V = fd.VectorFunctionSpace(mesh, "CG", 2)
     W = fd.FunctionSpace(mesh, "CG", 1)
     Z = V * W
@@ -271,13 +253,15 @@ def test_u_vertical_matches_upward_component(mesh_type, bottom_id, top_id):
 
 
 @pytest.mark.parametrize(
-    "mesh_type,bottom_id,top_id",
+    "mesh,bottom_id,top_id",
     [
-        ("square", 3, 4),
-        ("annulus", "bottom", "top"),
+        ("square_mesh", 3, 4),
+        ("small_annulus_mesh", "bottom", "top"),
     ],
 )
-def test_u_vertical_and_u_horizontal_decompose_velocity(mesh_type, bottom_id, top_id):
+def test_u_vertical_and_u_horizontal_decompose_velocity(
+    mesh: str, bottom_id: str | int, top_id: str | int, request: pytest.FixtureRequest
+):
     """
     Test that the vertical and horizontal velocity components decompose
     the full velocity magnitude.
@@ -285,7 +269,8 @@ def test_u_vertical_and_u_horizontal_decompose_velocity(mesh_type, bottom_id, to
     On a Cartesian mesh the vertical component is the y/upward component.
     On an annulus mesh it is the radial component.
     """
-    mesh = get_mesh(mesh_type, L=2)
+    # mesh = get_mesh(mesh_type, L=2)
+    mesh = request.getfixturevalue(mesh)
     V = fd.VectorFunctionSpace(mesh, "CG", 2)
     W = fd.FunctionSpace(mesh, "CG", 1)
     Z = V * W
@@ -302,12 +287,7 @@ def test_u_vertical_and_u_horizontal_decompose_velocity(mesh_type, bottom_id, to
     u_horizontal = diags.u_horizontal()
 
     error = fd.assemble(
-        (
-            fd.inner(u, u)
-            - u_vertical**2
-            - fd.inner(u_horizontal, u_horizontal)
-        )
-        ** 2
+        (fd.inner(u, u) - u_vertical**2 - fd.inner(u_horizontal, u_horizontal)) ** 2
         * fd.dx
     )
 
@@ -315,7 +295,7 @@ def test_u_vertical_and_u_horizontal_decompose_velocity(mesh_type, bottom_id, to
 
 
 def test_cache_outside_base_diagnostics():
-    @gadopt.diagnostics.ts_cache
+    @gadopt.diagnostics.InstanceCacheMixin.ts_cache
     def func():
         return 1
 
@@ -323,34 +303,36 @@ def test_cache_outside_base_diagnostics():
         func()
 
 
-def test_cache_missing_attr():
-    mesh = get_mesh("square")
+def test_cache_missing_attr(square_mesh):
+    mesh = square_mesh
     F = fd.FunctionSpace(mesh, "CG", 1)
     f = fd.Function(F)
     diags = gadopt.BaseDiagnostics(quad_degree=4, f=f)
-    decorator_factory = gadopt.diagnostics.ts_cache(input_funcs="g")
+    decorator_factory = gadopt.diagnostics.InstanceCacheMixin.ts_cache(input_funcs="g")
     decorator = decorator_factory(diags.integral)
     with pytest.raises(AttributeError):
         decorator(diags, f)
 
 
-def test_cache_not_a_function():
-    mesh = get_mesh("square")
+def test_cache_not_a_function(square_mesh):
+    mesh = square_mesh
     F = fd.FunctionSpace(mesh, "CG", 1)
     f = fd.Function(F)
     diags = gadopt.BaseDiagnostics(quad_degree=4, f=f)
-    decorator_factory = gadopt.diagnostics.ts_cache(input_funcs="integral")
+    decorator_factory = gadopt.diagnostics.InstanceCacheMixin.ts_cache(
+        input_funcs="integral"
+    )
     decorator = decorator_factory(gadopt.BaseDiagnostics.integral)
     with pytest.raises(TypeError):
         decorator(diags, f)
 
 
-def test_cache_is_used():
-    mesh = get_mesh("square")
+def test_cache_is_used(square_mesh):
+    mesh = square_mesh
     F = fd.FunctionSpace(mesh, "CG", 1)
     f = fd.Function(F)
     diags = gadopt.BaseDiagnostics(quad_degree=4, f=f)
-    decorator_factory = gadopt.diagnostics.ts_cache()
+    decorator_factory = gadopt.diagnostics.InstanceCacheMixin.ts_cache()
     mock = Mock(wraps=gadopt.BaseDiagnostics.integral)
     decorator = decorator_factory(mock)
     decorator(diags, f, None)
@@ -358,29 +340,75 @@ def test_cache_is_used():
     mock.assert_called_once()
 
 
-def test_no_functions_never_cached():
-    mesh = get_mesh("square")
+def test_cache_references_dropped(square_mesh, small_annulus_mesh):
+    mesh = square_mesh
+    F = fd.FunctionSpace(mesh, "CG", 1)
+    f = fd.Function(F)
+    diags = gadopt.BaseDiagnostics(quad_degree=4, f=f)
+    X, Y = fd.SpatialCoordinate(mesh)
+    f.interpolate(X + Y)
+    diags.max(f)
+    # Store a reference to the existing diags object
+    ref = weakref.ref(diags)
+    # Invalidate all existing references created by this test
+    mesh = small_annulus_mesh
+    F = fd.FunctionSpace(mesh, "CG", 1)
+    f = fd.Function(F)
+    diags = gadopt.BaseDiagnostics(quad_degree=4, f=f)
+    X, Y = fd.SpatialCoordinate(mesh)
+    f.interpolate(X + Y)
+    diags.max(f)
+    # Check the original diags object is dead
+    assert ref() is None
+
+
+def test_weak_func_op_cache_references_dropped(small_annulus_mesh):
+    mesh = small_annulus_mesh
+    F = fd.VectorFunctionSpace(mesh, "CG", 1)
+    f = fd.Function(F)
+    vc = gadopt.utility.vertical_component(f)
+    diags = gadopt.BaseDiagnostics(quad_degree=4, f=f)
+    X, Y = fd.SpatialCoordinate(mesh)
+    f.interpolate(fd.as_vector([X * Y, X + Y]))
+    _ = diags.integral(vc)
+    refs = [
+        ref for ref in gadopt.diagnostics._weak_func_op_cache.keyrefs() if ref() is vc
+    ]
+    # One reference to vc in the _weak_func_op_cache
+    assert len(refs) == 1
+    ref = refs[0]
+    # remove the only strong references to vc and diags
+    vc = None
+    diags = None
+    # Check the ref from _weak_func_op_cache is dead
+    assert ref() is None
+    # Check the entry has been removed from the dict
+    assert ref not in gadopt.diagnostics._weak_func_op_cache.keyrefs()
+
+
+def test_no_functions_never_cached(square_mesh):
+    mesh = square_mesh
     F = fd.FunctionSpace(mesh, "CG", 1)
     f = fd.Function(F)
     with patch.object(
         gadopt.BaseDiagnostics, "no_func_diag", return_value=1, create=True
     ) as mock_method:
         diags = gadopt.BaseDiagnostics(quad_degree=4, f=f)
-        decorator_factory = gadopt.diagnostics.ts_cache()
+        decorator_factory = gadopt.diagnostics.InstanceCacheMixin.ts_cache()
         decorator = decorator_factory(gadopt.BaseDiagnostics.no_func_diag)
         decorator(diags)
         decorator(diags)
         assert mock_method.call_count == 2
 
 
-def test_cache_invalidated():
-    mesh = get_mesh("square")
+def test_cache_invalidated(square_mesh):
+    mesh = square_mesh
     F = fd.FunctionSpace(mesh, "CG", 1)
     f = fd.Function(F)
     X, Y = fd.SpatialCoordinate(mesh)
     f.interpolate(X + Y)
     diags = gadopt.BaseDiagnostics(quad_degree=4, f=f)
-    decorator_factory = gadopt.diagnostics.ts_cache()
+    decorator_factory = gadopt.diagnostics.InstanceCacheMixin.ts_cache()
     mock = Mock(wraps=gadopt.BaseDiagnostics.integral)
     decorator = decorator_factory(mock)
     decorator(diags, f, None)
@@ -390,15 +418,16 @@ def test_cache_invalidated():
 
 
 @pytest.mark.parametrize(
-    "mesh_type,diag_name,boundary_id,analytical_soln",
+    "mesh,diag_name,boundary_id,analytical_soln",
     scalar_diags,
     ids=["_".join([str(j) for j in i[:3]]) for i in scalar_diags],
 )
 def test_analytical_scalar(
-    mesh_type: Literal["square", "annulus", "multiple_boundary"],
+    mesh: str,
     diag_name: str,
     boundary_id: tuple[int, int] | int | str,
     analytical_soln: Number,
+    request: pytest.FixtureRequest,
 ):
     """
     Test the diagnostic function `diag_name` on the domain described by `mesh_name`
@@ -415,7 +444,7 @@ def test_analytical_scalar(
         boundary_id: The boundary ID to test, where `None` indicates the entire domain
         analytical_soln: The expected solution for the diagnostic tested
     """
-    mesh = get_mesh(mesh_type, L=2)
+    mesh = request.getfixturevalue(mesh)
     F = fd.FunctionSpace(mesh, "CG", 1)
     f = fd.Function(F)
     diags = gadopt.BaseDiagnostics(quad_degree=4, f=f)
@@ -423,16 +452,14 @@ def test_analytical_scalar(
     f.interpolate(X + Y)
     diag = getattr(diags, diag_name)
     # Tolerances need to be a bit slacker for the annulus mesh
-    match mesh_type:
-        case "square":
-            rtol = 1e-8
-            atol = 1e-11
-        case "multiple_boundary":
-            rtol = 1e-8
-            atol = 1e-11
-        case "annulus":
-            rtol = 1e-6
-            atol = 1e-5
+    if mesh.cartesian:
+        # square and multiple boundary
+        rtol = 1e-8
+        atol = 1e-11
+    else:
+        # annulus
+        rtol = 1e-6
+        atol = 1e-5
     if diag_name in takes_boundary_id:
         np.testing.assert_allclose(
             diag(f, boundary_id), analytical_soln, rtol=rtol, atol=atol
@@ -442,15 +469,16 @@ def test_analytical_scalar(
 
 
 @pytest.mark.parametrize(
-    "mesh_type,diag_name,boundary_id,analytical_soln",
+    "mesh,diag_name,boundary_id,analytical_soln",
     vector_diags,
     ids=["_".join([str(j) for j in i[:3]]) for i in vector_diags],
 )
 def test_analytical_vector(
-    mesh_type: Literal["square", "annulus", "multiple_boundary"],
+    mesh: str,
     diag_name: str,
     boundary_id: tuple[int, int] | int | str,
     analytical_soln: Number,
+    request: pytest.FixtureRequest,
 ):
     """
     Test the diagnostic function `diag_name` on the domain described by `mesh_name`
@@ -467,7 +495,8 @@ def test_analytical_vector(
         boundary_id: The boundary ID to test, where `None` indicates the entire domain
         analytical_soln: The expected solution for the diagnostic tested
     """
-    mesh = get_mesh(mesh_type, L=2)
+    # mesh = get_mesh(mesh_type, L=2)
+    mesh = request.getfixturevalue(mesh)
     F = fd.VectorFunctionSpace(mesh, "CG", 2)
     f = fd.Function(F)
     diags = gadopt.BaseDiagnostics(quad_degree=4, f=f)
@@ -475,16 +504,12 @@ def test_analytical_vector(
     f.interpolate(fd.as_vector([X * Y, X + Y]))
     diag = getattr(diags, diag_name)
     # Tolerances need to be a bit slacker for the annulus mesh
-    match mesh_type:
-        case "square":
-            rtol = 1e-8
-            atol = 1e-11
-        case "multiple_boundary":
-            rtol = 1e-8
-            atol = 1e-11
-        case "annulus":
-            rtol = 1e-6
-            atol = 1e-5
+    if mesh.cartesian:
+        rtol = 1e-8
+        atol = 1e-11
+    else:
+        rtol = 1e-6
+        atol = 1e-5
     if diag_name in takes_boundary_id:
         np.testing.assert_allclose(
             diag(f, boundary_id, dim=1), analytical_soln, rtol=rtol, atol=atol
