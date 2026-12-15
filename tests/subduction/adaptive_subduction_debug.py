@@ -2,20 +2,42 @@
 
 The case lives in `adaptive_subduction`; this module subclasses its simulation to
 report, at each remesh, what the collection reclaimed, how many library objects are
-alive, which retired meshes the run still holds and through which reference, and the
-fields built on them. `write_memory_map` records the libraries a core of the run holds,
-for `gdb` to read. The parameters, the initialisation, and the physics are imported
-from the case module, so the probe cannot drift from what it measures.
+alive, what the PETSc object table states, which retired meshes the run still holds and
+through which reference, and the fields built on them. `write_memory_map` records the
+libraries a core of the run holds, for `gdb` to read, and `write_segments` records the
+files the process maps at every remesh, for a later diff to name what grew. The
+parameters, the initialisation, and the physics are imported from the case module, so the
+probe cannot drift from what it measures.
+
+The two object counts state different worlds, and the difference is the point of taking
+both. `object_census` walks the Python heap, so it sees the matrices and vectors
+`petsc4py` wraps and not the objects PETSc builds inside its own assembly and
+factorisation; `petsc_census` reads the table PETSc states for itself, which counts both
+and is what `-log_view` reports at the end of a run. A footprint that grows while the
+first stays flat therefore states a retention below the Python level.
+
+The footprint is stated in four measures: the resident set of each rank, the heap its
+process holds, the pages the kernel keeps for it by what backs them, and the files those
+pages are the memory of. They answer different questions. A resident set that grows while
+the bytes in use stay flat states an arena the allocator cannot shrink rather than
+anything the application keeps, the trim states how much of that arena it can give back at
+all, the pages state what was never the allocator's to hold, and the files state which
+mapping holds it, down to a segment of shared memory that an unlinked file leaves behind.
 """
 
+import ctypes
 import gc
 import os
+import tempfile
 import types
 import weakref
 from collections import Counter
+from collections.abc import Sequence
 from pathlib import Path
+from typing import NamedTuple
 
 from mpi4py import MPI
+from petsc4py import PETSc
 
 from gadopt import log
 
@@ -41,17 +63,61 @@ class AdaptiveSubductionDebug(AdaptiveSubduction):
         the cure when a cycle holds the retired objects, and a drop in resident memory
         is the finding.
 
+        The footprint is stated three times, before the collection, after it, and after
+        the heap is trimmed, so that a page the allocator keeps reads as freed rather
+        than as held. Each is the extremes and the mean over the ranks, since the peak a
+        node charges and the cost of the job are different numbers. The heap is read at
+        those same three points, as the bytes in use, the bytes free in the arena, and the
+        bytes mapped outside it, so that a footprint growing while the bytes in use stay
+        flat states an arena that cannot shrink rather than a retention. The pages are
+        read there too, by what backs them, since a footprint that creeps while the heap
+        stays flat is one of them, and the kernel states which.
+
+        The pages are gathered a second time, over the ranks and after the trim, because
+        the resident figure a footprint states is a mean while the pages of one rank are
+        not, and a mean cannot be subtracted from anything else: the two are stated at the
+        same three ranks so that what a rank holds adds up to what it was charged for.
+        The files those pages are the memory of are then read on the root and diffed
+        against the previous remesh, which names the mapping that grew rather than
+        leaving it to a subtraction, and `write_segments` records the whole of them for a
+        later look.
+
         The retired meshes are then counted on every rank and the census taken on the
         first two, since it costs a walk of every live object and the rank that
         serialises the adaptation is the one that might hold a generation the others
-        never built. The extremes of the count tell a retention of the application's
-        from one of a single rank's, and the root reports both ranks, `log` writing
+        never built. The PETSc object table is read by every rank alike, since the view is
+        collective, while the table itself states process 0 alone, which the root
+        reports. The extremes of the count tell a retention of the application's from one
+        of a single rank's, and the root reports the two library counts, `log` writing
         there alone. `retention_chain` then names the reference that keeps a retired
         mesh, and `retained_fields` names the fields built on it.
         """
-        memory_before = self.comm.allreduce(resident_memory(), MPI.MAX)
+        before = footprint(self.comm)
+        heap_before = heap()
+        pages_before = pages()
         reclaimed = self.comm.allreduce(gc.collect(), MPI.MAX)
-        memory_after = self.comm.allreduce(resident_memory(), MPI.MAX)
+        collected = footprint(self.comm)
+        heap_collected = heap()
+        pages_collected = pages()
+        trimmed = trim_heap()
+        after = footprint(self.comm)
+        heap_after = heap()
+        pages_after = pages()
+        samples = (before, collected, after)
+        heaps = (heap_before, heap_collected, heap_after)
+        page_samples = (pages_before, pages_collected, pages_after)
+        # The pages are gathered where the resident set is, so that both are stated at the
+        # same ranks: a figure of one rank subtracted from the mean over all of them
+        # leaves a residual that names nothing, and every rank joins the reductions
+        # either way
+        page_spread = [
+            _spread(self.comm, figure)
+            for figure in (
+                pages_after if pages_after is not None else Pages(0.0, 0.0, 0.0)
+            )
+        ]
+        # A reduce takes a number, and the minimum states whether every rank read pages
+        pages_stated = self.comm.allreduce(int(pages_after is not None), MPI.MIN)
 
         retired = getattr(self, "_retired_topologies", ())
         survived = [
@@ -62,8 +128,11 @@ class AdaptiveSubductionDebug(AdaptiveSubduction):
         lightest = self.comm.allreduce(len(survived), MPI.MIN)
         heaviest = self.comm.allreduce(len(survived), MPI.MAX)
 
-        # The census walks every live object, so the first two ranks alone take it
+        # The census walks every live object, so the first two ranks alone take it, while
+        # every rank reads the PETSc table, which the root keeps: the view is collective,
+        # and a rank that skipped it would leave the others waiting in it
         census = object_census() if self.comm.rank <= 1 else None
+        objects = petsc_census()
 
         # `log` writes on the root alone, so the second rank reports through it
         report = None
@@ -77,18 +146,99 @@ class AdaptiveSubductionDebug(AdaptiveSubduction):
                         if count > self._remesh_census[name]
                     ),
                     reverse=True,
-                )[:4]
+                )
             self._remesh_census = census
-            report = (sum(census.values()), [(name, delta) for delta, name in growth])
+            grown_objects = []
+            if objects is not None:
+                if hasattr(self, "_petsc_census"):
+                    grown_objects = sorted(
+                        (
+                            (count - self._petsc_census[name], name)
+                            for name, count in objects.items()
+                            if count > self._petsc_census[name]
+                        ),
+                        reverse=True,
+                    )
+                self._petsc_census = objects
+            report = (
+                sum(census.values()),
+                [(name, delta) for delta, name in growth],
+                None if objects is None else sum(objects.values()),
+                [(name, delta) for delta, name in grown_objects],
+            )
         reports = self.comm.gather(report, root=0)
 
         if self.comm.rank != 0:
             return
 
         log(
-            f"Remesh footprint: resident {memory_before / 1e6:.2f} -> "
-            f"{memory_after / 1e6:.2f} GB/rank, {reclaimed} objects reclaimed"
+            f"Remesh footprint: resident {_states(samples, 2)} GB/rank at the heaviest, "
+            f"{_states(samples, 1)} at the mean, {_states(samples, 0)} at the lightest"
         )
+        log(
+            f"  before the collection, after it, and after the trim "
+            f"({'trim ran' if trimmed else 'trim unavailable'}), "
+            f"up to {reclaimed} objects reclaimed"
+        )
+        if all(sample is not None for sample in heaps):
+            figures = tuple(
+                (sample.in_use, sample.free, sample.mapped) for sample in heaps
+            )
+            log(
+                f"  heap ({heaps[0].reader}), at those three samples: in use "
+                f"{_states(figures, 0)} GB, free {_states(figures, 1)} GB, "
+                f"mapped {_states(figures, 2)} GB"
+            )
+        if all(sample is not None for sample in page_samples):
+            log(
+                f"  pages, at those three samples: anonymous "
+                f"{_states(page_samples, 0)} GB, page tables "
+                f"{_states(page_samples, 1, 3)} GB, held in files "
+                f"{_states(page_samples, 2)} GB"
+            )
+        if pages_stated:
+            log(f"  pages after the trim: anonymous {_ranks(page_spread[0])}")
+            log(
+                f"    page tables {_ranks(page_spread[1], 3)}, held in files "
+                f"{_ranks(page_spread[2])}"
+            )
+
+        # The files the resident set is the memory of: a mapping the process added and
+        # never released grows without the allocator, the census, or the collector
+        # stating a byte, so the diff against the previous remesh names it instead
+        memory = mapped_memory()
+        grown = []
+        if hasattr(self, "_mapped_memory"):
+            grown = sorted(
+                (
+                    (held - self._mapped_memory.get(name, (0, 0.0))[1], name)
+                    for name, (_, held) in memory.items()
+                    if held > self._mapped_memory.get(name, (0, 0.0))[1]
+                ),
+                reverse=True,
+            )[:_GROWN_SHOWN]
+        self._mapped_memory = memory
+        write_segments(str(self.step), memory)
+
+        total = sum(memory_held for _, memory_held in memory.values())
+        # A segment of shared memory lives under one of these paths, and the kernel counts
+        # its pages as anonymous, which is why a process that maps one holds more files
+        # than the share `pages` states in files accounts for
+        shared = sum(
+            memory_held
+            for name, (_, memory_held) in memory.items()
+            if name.startswith(("/dev/shm/", "/jobfs/", "/tmp/"))
+        )
+        log(
+            f"  files: {total:.2f} GB/rank in {sum(count for count, _ in memory.values())} "
+            f"mappings of {len(memory)} files, {shared:.2f} GB of them under /dev/shm, "
+            f"jobfs, or tmp"
+        )
+        if grown:
+            log(
+                "    grew since the previous remesh: "
+                + ", ".join(f"{name} +{delta * 1e3:.1f} MB" for delta, name in grown)
+            )
         if retired:
             log(
                 f"Retained meshes: {lightest} on the lightest rank to {heaviest} "
@@ -104,15 +254,13 @@ class AdaptiveSubductionDebug(AdaptiveSubduction):
         for rank, rank_report in enumerate(reports):
             if rank_report is None:
                 continue
-            count, grown = rank_report
-            detail = (
-                " (grew "
-                + ", ".join(f"{name} {delta:+d}" for name, delta in grown)
-                + ")"
-                if grown
-                else ""
-            )
-            log(f"Rank {rank}: {count} library objects alive{detail}")
+            count, grown, objects, grown_objects = rank_report
+            log(f"Rank {rank}: {count} library objects alive{_growth(grown)}")
+            if objects is not None:
+                log(
+                    f"Rank {rank}: {objects} PETSc objects alive"
+                    f"{_growth(grown_objects)}"
+                )
 
     def before_remesh(self) -> None:
         """Records the mesh the adaptation retires, to see whether it is ever freed.
@@ -127,6 +275,9 @@ class AdaptiveSubductionDebug(AdaptiveSubduction):
 
         self._retired_topologies.append(weakref.ref(self.mesh.topology))
 
+
+_GROWN_SHOWN = 4
+"""What a report line names before it counts the rest, whether classes or files."""
 
 # Classes whose retention outlives a remesh: a Function belongs to the mesh it was built
 # on, so keeping one past a remesh keeps that mesh, and the matrices a solver factored,
@@ -210,6 +361,31 @@ def _element_name(element: object) -> str:
         return type(element).__name__
 
 
+def _growth(grown: list[tuple[str, int]]) -> str:
+    """States the classes that grew since the previous remesh, for the report line.
+
+    Both censuses state every class they saw grow, and the line names the largest
+    `_GROWN_SHOWN` of them before counting the rest, so that a report stays one line
+    wide without hiding a growth it did not name.
+
+    Args:
+      grown:
+        The classes, each with the objects it gained, largest gain first
+
+    Returns:
+      The clause the report line appends, which is empty where nothing grew
+    """
+    if not grown:
+        return ""
+
+    shown = ", ".join(f"{name} {delta:+d}" for name, delta in grown[:_GROWN_SHOWN])
+    counted = len(grown) - _GROWN_SHOWN
+    if counted > 0:
+        shown = f"{shown} and {counted} more"
+
+    return f" (grew {shown})"
+
+
 def _holder_path(owner: object, node: object) -> str:
     """Names how `owner` holds `node`, resolving an identifier key.
 
@@ -228,6 +404,40 @@ def _holder_path(owner: object, node: object) -> str:
                 return f"dict[{_describe_key(key)}]"
 
     return _reference_path(owner, node)
+
+
+def _live_objects(text: str) -> Counter[str]:
+    """Reads the object table of a PETSc log view as the objects alive, by class.
+
+    The table states a row per class, its name then the creations and the destructions,
+    between the header and the rule that closes it. The classes whose names hold spaces,
+    `Star Forest Graph` and `IS L to G Mapping` among them, are what the row is joined
+    back into. A run of one stage states one table, which is the run this probe reads.
+
+    Args:
+      text:
+        The log view, as PETSc wrote it
+
+    Returns:
+      The live objects of each class the table names
+    """
+    live: Counter[str] = Counter()
+    rows = False
+    for line in text.splitlines():
+        if "Object Type" in line:
+            rows = True
+            continue
+        if not rows:
+            continue
+        if live and (line.startswith("=") or not line.strip()):
+            break
+        fields = line.split()
+        if len(fields) < 3 or not all(field.isdigit() for field in fields[-2:]):
+            continue
+        created, destroyed = (int(field) for field in fields[-2:])
+        live[" ".join(fields[:-2])] += created - destroyed
+
+    return live
 
 
 def _owned_objects(nodes: list[object], depth: int = 3) -> set[int]:
@@ -360,6 +570,83 @@ def _retention_walk(target: object, depth: int = 8) -> tuple[list[str], list[obj
     return chain, nodes
 
 
+def _states(samples: Sequence[Sequence[float]], index: int, places: int = 2) -> str:
+    """States one figure of each of a chain of samples, as the arrow joins them.
+
+    Args:
+      samples:
+        The samples, each stating its figures in the order the message names them
+      index:
+        Which figure to state
+      places:
+        The decimals to state, since the page tables of a process are megabytes and
+        would read as the same figure at two of them
+
+    Returns:
+      Those figures, joined as a chain
+    """
+    return " -> ".join(f"{sample[index]:.{places}f}" for sample in samples)
+
+
+def _spread(comm: MPI.Comm, local: float) -> tuple[float, float, float]:
+    """Gathers a figure of every rank into the extremes it ranges over.
+
+    Args:
+      comm:
+        The communicator the ranks report over
+      local:
+        The figure of this rank
+
+    Returns:
+      The lightest rank's figure, the mean over the ranks, and the heaviest
+    """
+    return (
+        comm.allreduce(local, MPI.MIN),
+        comm.allreduce(local, MPI.SUM) / comm.size,
+        comm.allreduce(local, MPI.MAX),
+    )
+
+
+def _ranks(spread: tuple[float, float, float], places: int = 2) -> str:
+    """States a figure of the ranks, as the resident set of the footprint is stated.
+
+    Args:
+      spread:
+        The figure at the lightest rank, the mean over the ranks, and at the heaviest
+      places:
+        The decimals to state
+
+    Returns:
+      The figure at the heaviest, at the mean, and at the lightest
+    """
+    lightest, mean, heaviest = spread
+
+    return (
+        f"{heaviest:.{places}f} GB/rank at the heaviest, {mean:.{places}f} at the mean, "
+        f"{lightest:.{places}f} at the lightest"
+    )
+
+
+def footprint(comm: MPI.Comm) -> tuple[float, float, float]:
+    """States the resident memory of the ranks, in GB, at their lightest, mean, heaviest.
+
+    The ranks hold different shares of the mesh, so the lightest and the heaviest state
+    how far the adaptation distributes the load while the mean states what the job costs.
+    A footprint that grows on every rank is a retention of the application's, while one
+    that grows on the rank serialising the adaptation is that rank's alone.
+
+    Args:
+      comm:
+        The communicator the ranks report over
+
+    Returns:
+      The lightest rank's resident memory, the mean over the ranks, and the heaviest
+    """
+    lightest, mean, heaviest = _spread(comm, resident_memory())
+
+    return lightest / 1e6, mean / 1e6, heaviest / 1e6
+
+
 def object_census() -> Counter[str]:
     """Counts the live objects whose retention outlives a remesh.
 
@@ -372,6 +659,44 @@ def object_census() -> Counter[str]:
             census[cls.__name__] += 1
 
     return census
+
+
+def petsc_census() -> Counter[str] | None:
+    """Counts the PETSc objects alive, by class, as the object table of the log states.
+
+    PETSc creates the matrices, vectors, index sets, and neighbourhood graphs of an
+    assembly or a factorisation itself, without a Python wrapper, so `object_census`
+    never sees them. The table states what each class created and destroyed since logging
+    began, so the difference is what is alive now. The viewer the probe reads through is
+    destroyed here, so its own row cancels.
+
+    The view is collective, so every rank calls it and a rank that skipped it would leave
+    the others waiting in it. The table itself states process 0 alone, so the other ranks
+    state theirs to the null device.
+
+    Returns:
+      The live objects of each class on process 0, or `None` where PETSc logging is not
+      active or the rank states no table
+    """
+    if not PETSc.Log().isActive():
+        return None
+
+    shown = MPI.COMM_WORLD.rank == 0
+    if shown:
+        handle, path = tempfile.mkstemp(suffix=".txt", prefix="petsc_log_")
+        os.close(handle)
+    else:
+        path = os.devnull
+    try:
+        viewer = PETSc.Viewer().createASCII(path)
+        PETSc.Log().view(viewer)
+        viewer.destroy()
+        text = Path(path).read_text() if shown else None
+    finally:
+        if shown:
+            Path(path).unlink(missing_ok=True)
+
+    return None if text is None else _live_objects(text)
 
 
 def resident_memory() -> int:
@@ -387,6 +712,254 @@ def resident_memory() -> int:
                 return int(line.split()[1])
 
     raise RuntimeError("The kernel reports no resident memory for this process.")
+
+
+def _libc() -> ctypes.CDLL | None:
+    """Opens the C library of this process, which glibc names `libc.so.6`.
+
+    Returns:
+      The library, or `None` where this process runs on one that names it otherwise
+    """
+    try:
+        return ctypes.CDLL("libc.so.6")
+    except OSError:
+        return None
+
+
+# The layout of `struct mallinfo2`, which glibc states in bytes, and of the deprecated
+# `struct mallinfo`, whose fields are ints and which glibc states alone before 2.33
+_HEAP_FIELDS = (
+    "arena",
+    "ordblks",
+    "smblks",
+    "hblks",
+    "hblkhd",
+    "usmblks",
+    "fsmblks",
+    "uordblks",
+    "fordblks",
+    "keepcost",
+)
+
+
+class _MallInfo2(ctypes.Structure):
+    """`struct mallinfo2`, whose fields are the bytes glibc accounts."""
+
+    _fields_ = [(name, ctypes.c_size_t) for name in _HEAP_FIELDS]
+
+
+class _MallInfo(ctypes.Structure):
+    """`struct mallinfo`, whose int fields overflow past two gigabytes."""
+
+    _fields_ = [(name, ctypes.c_int) for name in _HEAP_FIELDS]
+
+
+class Heap(NamedTuple):
+    """The heap of a process as its C library states it, in GB, and the reader."""
+
+    reader: str
+    in_use: float
+    free: float
+    mapped: float
+
+
+def heap() -> Heap | None:
+    """States the heap of this process, in GB, as in use, free, and mapped.
+
+    The resident set states what a process holds, not what of it the program asked for:
+    the arena keeps the pages a transient peak occupied after the peak passes, and only
+    the bytes in use tell that apart from a retention. The mapped bytes are what the
+    allocator placed outside the arena, which a large allocation does of its own accord.
+
+    The reader states which function answered, since the deprecated `mallinfo` is the one
+    a glibc before 2.33 holds and it accounts for the main arena alone, so a figure that
+    comes from there leaves the other arenas unstated.
+
+    Returns:
+      The reader, then the bytes in use, the bytes free within the arena, and the bytes
+      mapped outside it, or `None` where the C library states neither function, or states
+      only the deprecated one with fields that have overflowed
+    """
+    library = _libc()
+    if library is None:
+        return None
+
+    for name, structure in (("mallinfo2", _MallInfo2), ("mallinfo", _MallInfo)):
+        try:
+            reader = getattr(library, name)
+        except AttributeError:
+            continue
+        reader.restype = structure
+        stats = reader()
+        if any(getattr(stats, field) < 0 for field in _HEAP_FIELDS):
+            continue
+
+        return Heap(
+            name,
+            stats.uordblks / 1e9,
+            stats.fordblks / 1e9,
+            stats.hblkhd / 1e9,
+        )
+
+    return None
+
+
+class Pages(NamedTuple):
+    """The pages the kernel keeps for a process, in GB, by what backs them."""
+
+    anonymous: float
+    page_tables: float
+    files: float
+
+
+def pages() -> Pages | None:
+    """States the pages of this process, in GB, by what backs them.
+
+    The resident set is not all heap: the stacks the threads run on and the mappings a
+    library makes for itself sit outside what the allocator accounts, and the kernel
+    keeps a table for every mapping either way, which a process that maps and unmaps
+    memory grows without asking the allocator for a byte. A resident set that creeps
+    while the heap stays flat therefore reads as one of these, and the kernel states
+    which. `smaps_rollup` states the pages no file backs and the whole of the resident
+    set, so the pages a file does back follow by subtraction, and the page tables come
+    from the status of the process.
+
+    The pages of a file on `/dev/shm` or on `jobfs` count as anonymous: the kernel holds
+    them in memory the way it holds a page the program asked for, and states them with
+    the heap rather than with the libraries, so a segment of shared memory that grows
+    reads in the anonymous share and not in this one.
+
+    The share a file backs follows from the same read as the anonymous share, rather than
+    from the per-file census of `mapped_memory`, so that the two figures this states add
+    up to the resident set of one reading of the process, which is what the footprint
+    charges the node for.
+
+    Returns:
+      The anonymous resident memory, the page tables, and the memory the kernel counts
+      as held in files, or `None` where the kernel states no rollup of the mappings
+    """
+    figures = {}
+    try:
+        with open("/proc/self/smaps_rollup") as rollup:
+            for line in rollup:
+                if line.startswith("Rss:"):
+                    figures["Rss"] = int(line.split()[1])
+                elif line.startswith("Anonymous:"):
+                    figures["Anonymous"] = int(line.split()[1])
+        with open("/proc/self/status") as status:
+            for line in status:
+                if line.startswith("VmPTE:"):
+                    figures["VmPTE"] = int(line.split()[1])
+    except (OSError, ValueError):
+        return None
+
+    if len(figures) < 3:
+        return None
+
+    return Pages(
+        figures["Anonymous"] / 1e6,
+        figures["VmPTE"] / 1e6,
+        (figures["Rss"] - figures["Anonymous"]) / 1e6,
+    )
+
+
+def mapped_memory() -> dict[str, tuple[int, float]]:
+    """States the memory this process holds through files, keyed by the file.
+
+    What `pages` states in total, this splits by name, because a process that maps a file
+    and never unmaps it grows without the allocator, the census, or the collector stating
+    a byte, and no subtraction names it. A region with no file behind it, e.g. the heap or
+    a stack, is left out: `pages` states the whole of it already.
+
+    A file the process made and unlinked keeps the name it had, which the kernel marks
+    `(deleted)`, so a segment of shared memory still reads as the one that created it.
+    The pages of such a segment are the anonymous share of `pages` rather than the share
+    held in files, which is why the two figures differ by what sits on `/dev/shm`.
+
+    Returns:
+      The mappings of each file, and the memory they hold in GB
+    """
+    memory = {}
+    name = None
+    try:
+        with open("/proc/self/smaps") as mappings:
+            for line in mappings:
+                if line.startswith("Rss:"):
+                    if name is not None:
+                        count, held = memory.get(name, (0, 0.0))
+                        memory[name] = (count + 1, held + int(line.split()[1]) / 1e6)
+                    continue
+
+                # Only a header states a name, the fields of the mapping following it, so
+                # the name stands until the next header replaces it
+                fields = line.split()
+                if len(fields[0].split("-")) != 2:
+                    continue
+
+                # A header states the address range, the access, and then the file the
+                # mapping comes from. The heap, the stacks, and the regions the kernel
+                # names between brackets state no file, and their pages are the
+                # anonymous share that `pages` states already
+                name = (
+                    fields[5]
+                    if len(fields) > 5 and not fields[5].startswith("[")
+                    else None
+                )
+    except (OSError, ValueError):
+        return {}
+
+    return memory
+
+
+def write_segments(label: str, memory: dict[str, tuple[int, float]]) -> None:
+    """Records the files this process maps, for a later look at what grew.
+
+    A growth spread over many files that each stay below the few a log line names would
+    otherwise leave nothing to compare, and the file states every mapping of the run for
+    the diff of two remeshes to read afterwards.
+
+    Args:
+      label:
+        What the run is at, which names the file, i.e. its step
+      memory:
+        The files `mapped_memory` states, with the mappings and the memory of each
+    """
+    Path("segments").mkdir(exist_ok=True)
+    Path(f"segments/segments.{label}.txt").write_text(
+        "".join(
+            f"{held:.4f} {count} {name}\n"
+            for name, (count, held) in sorted(
+                memory.items(), key=lambda entry: entry[1][1], reverse=True
+            )
+        )
+    )
+
+
+def trim_heap() -> bool:
+    """Returns the freed pages of the heap to the system.
+
+    The allocator keeps the pages a released object occupied for the next allocation of
+    its size, so a resident set that survives a collection need not be one that still
+    references anything. Trimming the heap states the difference: a footprint that falls
+    here was freed and held in the arena rather than retained.
+
+    Returns:
+      Whether the trim ran, which needs a glibc `malloc_trim`
+    """
+    library = _libc()
+    if library is None:
+        return False
+
+    try:
+        trim = library.malloc_trim
+    except AttributeError:
+        return False
+
+    trim.argtypes = [ctypes.c_size_t]
+    trim.restype = ctypes.c_int
+    trim(0)
+
+    return True
 
 
 def retained_by(target: object, depth: int = 8, shown: int = 8) -> list[str]:
@@ -519,4 +1092,8 @@ def write_memory_map() -> None:
 
 if __name__ == "__main__":
     write_memory_map()  # Name the libraries a core of this run holds
+    if not PETSc.Log().isActive():
+        # The object table the probe reads states what logging records, so a run that
+        # was not asked for `-log_view` states it from here instead
+        PETSc.Log().begin()
     build_simulation(AdaptiveSubductionDebug).run(time_end=prms.time_end)
