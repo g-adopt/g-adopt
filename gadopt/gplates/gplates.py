@@ -1,9 +1,9 @@
 import warnings
-from dataclasses import dataclass
 
 import firedrake as fd
 import numpy as np
 import pygplates
+from mpi4py import MPI
 from firedrake.ufl_expr import extract_unique_domain
 from pyadjoint.tape import annotate_tape, stop_annotating
 from scipy.spatial import cKDTree
@@ -12,38 +12,38 @@ from ..solver_options_manager import SolverConfigurationMixin
 from ..utility import DEBUG, INFO, InteriorBC, is_continuous, log, log_level
 from .connectors import ScalarFieldConnector
 from .gplatesfiles import ensure_reconstruction
+from .outputs import SECONDS_PER_MYR
 
 
 __all__ = [
     "ensure_reconstruction",
     "GplatesVelocityFunction",
     "GplatesScalarFunction",
-    "ScalarFieldConnector",
-    "PlateModelFiles",
     "pyGplatesConnector",
 ]
 
 
 class GPlatesFunctionalityMixin:
     def update_plate_reconstruction(self, ndtime):
-        """A placeholder method to update the Function with data from GPlates.
-        Updates the function based on plate tectonics data for a given model time.
+        """Update the surface plate velocities for a given model time.
 
-        This method fetches the plate velocities from the GPlates connector based on
-        the provided model time and applies them to the function's data at the top
-        boundary nodes.
+        Fetches the plate velocities from the GPlates connector and applies them
+        to the function's data at the top boundary nodes. Does nothing when the
+        requested age is within ``delta_t`` of the age this function was last
+        updated at, so no new block goes on the tape.
 
         Args:
             ndtime (float): The model time for which to update the plate
                 velocities. This should be non-dimensionalised time.
         """
 
-        # Print ndtime translated to geological age
-        log(f"PyGPlates: Updating surface velocities for {self.gplates_connector.ndtime2age(ndtime):.2f} Ma.")
-        # Check if we need to update plate velocities at all
-        if self.gplates_connector.reconstruction_age is not None:
-            if abs(self.gplates_connector.ndtime2age(ndtime) - self.gplates_connector.reconstruction_age) < self.gplates_connector.delta_t:
-                return
+        age = self.gplates_connector.ndtime2age(ndtime)
+        log(f"PyGPlates: Updating surface velocities for {age:.2f} Ma.")
+        # The age is kept on the function, not read from the connector, because
+        # one connector can serve several functions and each must be filled.
+        if (self._reconstruction_age is not None
+                and abs(age - self._reconstruction_age) < self.gplates_connector.delta_t):
+            return
 
         # Assuming `self` is a Firedrake Function instance,
         self.dat.data_rw_with_halos[self.dbc.nodes, :] = (
@@ -55,6 +55,8 @@ class GPlatesFunctionalityMixin:
         # put this on tape, as we will manually create a block variable for this (see below)
         with stop_annotating():
             self.remove_radial_component()
+
+        self._reconstruction_age = age
 
         # Create block variable only if annotating
         if annotate_tape():
@@ -133,6 +135,7 @@ class GplatesVelocityFunction(GPlatesFunctionalityMixin, SolverConfigurationMixi
     def __init__(self, function_space, *args, gplates_connector=None, top_boundary_marker="top", quad_degree=None, solver_parameters=None, **kwargs):
         # Initialise as a Firedrake Function
         super().__init__(function_space, *args, **kwargs)
+        self._reconstruction_age = None
 
         # When gplates_connector is None (e.g. during adjoint perturbations via
         # _ad_mul/_ad_add, or when Firedrake internally creates subfunctions),
@@ -266,20 +269,6 @@ class GplatesVelocityFunction(GPlatesFunctionalityMixin, SolverConfigurationMixi
         return r
 
 
-@dataclass
-class PlateModelFiles:
-    """Plate-model polygon file paths for the indicator/geotherm Sources.
-
-    Owned by the user and passed to LithosphereSource / PolygonSource. These
-    files drive the continental filtering and plate-id assignment that the
-    Sources need; they are not used by the velocity reconstruction, so they
-    live here rather than on pyGplatesConnector.
-    """
-
-    continental_polygons: str | list[str] | None = None
-    static_polygons: str | list[str] | None = None
-
-
 class pyGplatesConnector(object):
     # Non-dimensionalisation constants
     # characteristic length scale: d
@@ -287,7 +276,7 @@ class pyGplatesConnector(object):
     # t [year] X yrs2sec = t [sec]
     yrs2sec = 365 * 24 * 60 * 60
     #   t [Myrs] X myrs2sec = t[sec]
-    myrs2sec = 1e6*yrs2sec
+    myrs2sec = SECONDS_PER_MYR
     #   L [cm] X cm2m = L [m]
     cm2m = 1e-2
     # minimum distance, bellow which we do not interpolate
@@ -695,14 +684,14 @@ class GplatesScalarFunction(fd.Function):
     reconstructions.
 
     Wraps any ``ScalarFieldConnector`` (built either directly via composition
-    of a ``Source`` and an ``OutputStrategy``, or via one of the convenience
-    factories ``lithosphere_indicator``, ``lithosphere_geotherm``,
-    ``polygon_indicator``, ``polygon_geotherm``). Calling
+    of a ``Source`` and an ``OutputStrategy``, or via a ``ConnectorFactory``
+    such as ``LithosphereConnectorFactory``). Calling
     ``update_plate_reconstruction(ndtime)`` recomputes the field and assigns
     it onto the underlying Firedrake DoFs.
 
     Only scalar function spaces are supported — vector / tensor elements
-    raise at construction time.
+    raise at construction time. The connector must use the same communicator
+    as the mesh.
     """
 
     def __init__(
@@ -714,6 +703,7 @@ class GplatesScalarFunction(fd.Function):
         **kwargs
     ):
         super().__init__(function_space, *args, name=name, **kwargs)
+        self._reconstruction_age = None
 
         if indicator_connector is None:
             return
@@ -735,9 +725,16 @@ class GplatesScalarFunction(fd.Function):
                 "switch to a scalar element."
             )
 
-        self.indicator_connector = indicator_connector
-
         mesh = extract_unique_domain(self)
+        # Firedrake duplicates the user communicator internally, so compare the
+        # process groups instead of the communicator objects.
+        if indicator_connector.comm.Compare(mesh.comm) not in (MPI.IDENT, MPI.CONGRUENT):
+            raise ValueError(
+                "The connector and the mesh use different communicators. Create "
+                "the source with comm=mesh.comm."
+            )
+
+        self.indicator_connector = indicator_connector
         vector_element = fd.VectorElement(scalar_element)
         coords_space = fd.FunctionSpace(mesh, vector_element)
         coords_func = fd.Function(coords_space)
@@ -747,20 +744,26 @@ class GplatesScalarFunction(fd.Function):
     def update_plate_reconstruction(self, ndtime: float):
         """Recompute and assign the field for the given non-dimensional time.
 
-        Skipped silently when the requested age is within ``delta_t`` of the
-        last computed age (the connector's own cache would short-circuit
-        anyway; this just avoids paying for the collective MPI dance).
+        Does nothing when the requested age is within ``delta_t`` of the age
+        this function was last updated at. That skips the collective cache
+        check in the connector, and no new block goes on the tape.
+
+        Args:
+            ndtime: Non-dimensional model time.
         """
         connector = self.indicator_connector
         age = connector.ndtime2age(ndtime)
 
-        if connector.reconstruction_age is not None:
-            if abs(age - connector.reconstruction_age) < connector.delta_t:
-                return
+        # The age is kept on the function, not read from the connector, because
+        # one connector can serve several functions and each must be filled.
+        if (self._reconstruction_age is not None
+                and abs(age - self._reconstruction_age) < connector.delta_t):
+            return
 
         with stop_annotating():
             values = connector.get_indicator(self.mesh_coords, ndtime)
             self.dat.data_wo_with_halos[:] = values
+        self._reconstruction_age = age
 
         if annotate_tape():
             self.create_block_variable()
