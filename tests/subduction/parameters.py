@@ -101,11 +101,11 @@ materials = (
 
 # Physical parameters
 rho = {
-    "mantle": 3.3e3,
+    "mantle": 3.37e3,
     "weak layer": 3.3e3,
-    "upper crust": 3.3e3,
-    "lower crust": 3.3e3,
-    "lithosphere": 3.3e3,
+    "upper crust": 2.8e3,
+    "lower crust": 3e3,
+    "lithosphere": 3.34e3,
 }
 if free_surface:
     rho_water = 1e3
@@ -174,48 +174,44 @@ partition_iterations = 8  # Newton iterations the partition unrolls
 # the ones that follow take the viscosity the previous iterate implies, which leaves
 # each of them linear in the iterate, and the Newton solve then starts from the flow
 # they leave
-picard_iterations = 8  # Lagged iterations to run at most, 0 to skip the warm-up
-picard_tolerance = 5e-2  # Relative change of the velocity that ends the iterations
-eta_bounds = {
-    "minimum": {
-        "mantle": 1e18,
-        "weak layer": 1e18,
-        "upper crust": 1e18,
-        "lower crust": 1e18,
-        "lithosphere": 1e18,
-    },
-    "maximum": {
-        "mantle": 1e25,
-        "weak layer": 1e25,
-        "upper crust": 1e25,
-        "lower crust": 1e25,
-        "lithosphere": 1e25,
-    },
-}
+picard_iterations = 20  # Lagged iterations to run at most, 0 to skip the warm-up
+picard_tolerance = 1e-2  # Relative change of the velocity that ends the iterations
+# The bounds the viscosity is clipped to, in Pa s, which keep the solves off the
+# degenerate viscosities the creep laws reach far outside their calibration. One pair
+# serves every phase and is stated once: a bound stated as a number applies to all of
+# them, and the level sets do not enter it. A bound stated per phase is blended over the
+# phases instead, and then has to state one for every phase, which `material_properties`
+# checks
+eta_bounds = {"minimum": 1e18, "maximum": 1e25}
+# The friction law of each phase. Yielding is confined to the top few hundred
+# kilometres, the yield strength growing with pressure while the deviatoric stress falls
+# away, so the phases need no lower-mantle entry: a law there would state a strength the
+# criterion never reaches, while yielding, wherever it happens, reads the law of the
+# phase that yields
 plastic_deformation_params = {
     "mantle": {"surf_strength": 2e6, "max_strength": 1e10, "friction_coeff": 0.25},
-    "weak layer": {"surf_strength": 2e6, "max_strength": 1e10, "friction_coeff": 0.015},
-    "upper crust": {"surf_strength": 2e6, "max_strength": 1e10, "friction_coeff": 0.25},
-    "lower crust": {"surf_strength": 2e6, "max_strength": 1e10, "friction_coeff": 0.25},
-    "lithosphere": {"surf_strength": 2e6, "max_strength": 1e10, "friction_coeff": 0.25},
+    "weak layer": {"surf_strength": 2e6, "max_strength": 1e10, "friction_coeff": 0.02},
+    "upper crust": {"surf_strength": 2e7, "max_strength": 1e10, "friction_coeff": 0.15},
+    "lower crust": {"surf_strength": 2e7, "max_strength": 1e10, "friction_coeff": 0.15},
+    "lithosphere": {"surf_strength": 2e6, "max_strength": 1e10, "friction_coeff": 0.2},
 }
 viscous_creep_params = {
     "upper": {
         "mantle": {
             "diffusion": {
-                "prefactor": 1.5e-11,
+                "prefactor": 2e-11,
                 "n": 1.0,
                 "act_nrg": 3e5,
                 "act_vol": 4e-6,
             },
             "dislocation": {
-                "prefactor": 1.5e-17,
+                "prefactor": 1e-17,
                 "n": 3.5,
                 "act_nrg": 5.4e5,
                 "act_vol": 1.2e-5,
             },
             "Peierls": {
-                "prefactor": 1e-145,
+                "prefactor": 1e-144,
                 "n": 20.0,
                 "act_nrg": 5.4e5,
                 "act_vol": 1e-5,
@@ -223,126 +219,69 @@ viscous_creep_params = {
         },
         "weak layer": {
             "diffusion": {
-                "prefactor": 1.5e-11,
+                "prefactor": 2e-11,
                 "n": 1.0,
                 "act_nrg": 3e5,
                 "act_vol": 4e-6,
             },
             "dislocation": {
-                "prefactor": 1.5e-17,
+                "prefactor": 1e-17,
                 "n": 3.5,
                 "act_nrg": 5.4e5,
                 "act_vol": 1.2e-5,
             },
             "Peierls": {
-                "prefactor": 1e-145,
+                "prefactor": 1e-144,
                 "n": 20.0,
                 "act_nrg": 5.4e5,
                 "act_vol": 1e-5,
             },
         },
         "upper crust": {
-            "diffusion": {
-                "prefactor": 1.5e-11,
-                "n": 1.0,
-                "act_nrg": 3e5,
-                "act_vol": 4e-6,
-            },
             "dislocation": {
-                "prefactor": 1.5e-17,
-                "n": 3.5,
-                "act_nrg": 5.4e5,
-                "act_vol": 1.2e-5,
-            },
-            "Peierls": {
-                "prefactor": 1e-145,
-                "n": 20.0,
-                "act_nrg": 5.4e5,
-                "act_vol": 1e-5,
-            },
+                "prefactor": 8.57e-28,
+                "n": 4.0,
+                "act_nrg": 2.23e5,
+                "act_vol": 0.0,
+            }
         },
         "lower crust": {
-            "diffusion": {
-                "prefactor": 1.5e-11,
-                "n": 1.0,
-                "act_nrg": 3e5,
-                "act_vol": 4e-6,
-            },
             "dislocation": {
-                "prefactor": 1.5e-17,
-                "n": 3.5,
-                "act_nrg": 5.4e5,
-                "act_vol": 1.2e-5,
-            },
-            "Peierls": {
-                "prefactor": 1e-145,
-                "n": 20.0,
-                "act_nrg": 5.4e5,
-                "act_vol": 1e-5,
-            },
+                "prefactor": 2.9e-22,
+                "n": 4.7,
+                "act_nrg": 4.85e5,
+                "act_vol": 0.0,
+            }
         },
         "lithosphere": {
             "diffusion": {
-                "prefactor": 1.5e-11,
+                "prefactor": 2e-11,
                 "n": 1.0,
                 "act_nrg": 3e5,
                 "act_vol": 4e-6,
             },
             "dislocation": {
-                "prefactor": 1.5e-17,
+                "prefactor": 1e-17,
                 "n": 3.5,
                 "act_nrg": 5.4e5,
                 "act_vol": 1.2e-5,
             },
             "Peierls": {
-                "prefactor": 1e-145,
+                "prefactor": 1e-144,
                 "n": 20.0,
                 "act_nrg": 5.4e5,
                 "act_vol": 1e-5,
             },
         },
     },
+    # The lower mantle creeps by one set of laws whatever the phase, so they are stated
+    # once, keyed by mechanism rather than by material: `rheology` reads a mantle keyed
+    # that way as the laws of every material, evaluates them once, and the level sets do
+    # not enter them. A mantle keyed by material, as the upper one is, states the
+    # laws of each phase and has to state one for every phase, while a mantle that
+    # mixes the two ways is rejected rather than read as either
     "lower": {
-        "mantle": {
-            "diffusion": {
-                "prefactor": 3.3e-17,
-                "n": 1.0,
-                "act_nrg": 2e5,
-                "act_vol": 1.5e-6,
-            }
-        },
-        "weak layer": {
-            "diffusion": {
-                "prefactor": 3.3e-17,
-                "n": 1.0,
-                "act_nrg": 2e5,
-                "act_vol": 1.5e-6,
-            }
-        },
-        "upper crust": {
-            "diffusion": {
-                "prefactor": 3.3e-17,
-                "n": 1.0,
-                "act_nrg": 2e5,
-                "act_vol": 1.5e-6,
-            }
-        },
-        "lower crust": {
-            "diffusion": {
-                "prefactor": 3.3e-17,
-                "n": 1.0,
-                "act_nrg": 2e5,
-                "act_vol": 1.5e-6,
-            }
-        },
-        "lithosphere": {
-            "diffusion": {
-                "prefactor": 3.3e-17,
-                "n": 1.0,
-                "act_nrg": 2e5,
-                "act_vol": 1.5e-6,
-            }
-        },
+        "diffusion": {"prefactor": 4e-17, "n": 1.0, "act_nrg": 2e5, "act_vol": 1.5e-6}
     },
 }
 def_mech_tags = {
@@ -425,9 +364,28 @@ trench_span = 5e4 / distance_scale
 restart = None  # e.g. "restart/checkpoint_5.h5"
 
 # Field initialisation
-overriding_plate = "ocean"
+overriding_plate = "continent"
 age_plate = 100.0 * myr_to_seconds
 age_overriding = 20.0 * myr_to_seconds
+# Distance between the right boundary and the end of the overriding-plate phases, that
+# is the crust and the lithosphere of `layer_depths`: they span the trench to
+# `domain_dims[0] - overriding_plate_margin`, and the background phase fills the strip
+# beyond. Zero extends them to the right boundary
+overriding_plate_margin = 1e5 / distance_scale  # 100 km
+# Width over which the continental geotherm passes to the ocean at the edge of the
+# overriding plate, which ends `overriding_plate_margin` short of the right boundary and
+# which the background phase fills beyond. The ocean that takes over there is a plate of
+# `age_overriding`, which states `T_surf` at the surface and `T_pot` at the base of the
+# lithosphere as the geotherm does, so the passage vanishes at both ends and states its
+# contrast across the middle of the lithosphere alone, where the plate's own cooling
+# runs up to half the temperature range hotter than the geotherm. That contrast is
+# stated over this width rather than across the cell either side of the edge, which the
+# `smoothing_wavelength` of 4 km the initial temperature is smoothed over cannot
+# resolve. The geotherm holds to this width of the edge and reaches the ocean at it,
+# over 25 cells at `h_min`. A margin of zero leaves no edge inside the domain and no
+# taper, and the width must fit inside the continent, that is between the trench and the
+# edge
+overriding_plate_taper_width = 5e4 / distance_scale  # 50 km
 layer_depths = {
     "upper crust": 2.5e4 / distance_scale,
     "lower crust": 4e4 / distance_scale,
@@ -437,10 +395,10 @@ layer_depths = {
 # lithosphere beneath it
 crustal_phases = tuple(phase for phase in layer_depths if "crust" in phase)
 d = 9e3
-rho_H0 = 0.0  # 6e-6
+rho_H0 = 6e-6
 trench_coords = (domain_dims[0] / 2.0, domain_dims[1])
 weak_layer_thickness = 6e3 / distance_scale
 ann_outer_radius = 2.5e5 / distance_scale
 ann_centre = (trench_coords[0], trench_coords[1] - ann_outer_radius)
-slab_tip_angle = np.deg2rad(77.0)
+slab_tip_angle = np.deg2rad(90.0)
 smoothing_wavelength = 2.0 * metric_parameters["dm_plex_metric"]["h_min"]
