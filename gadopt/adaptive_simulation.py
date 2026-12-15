@@ -251,6 +251,44 @@ class AdaptiveSimulation(abc.ABC):
             owner for owner in vars(self).values() if isinstance(owner, CheckpointState)
         ]
 
+    def _require_positive_metric(self, name: str, field_specs: dict) -> None:
+        """Raises where a field whose metric is taken in logarithm is not positive.
+
+        A logarithm of a field that reaches zero or below states no metric: the Hessian
+        assembles a NaN, and the solve that builds the metric of it then fails as a
+        divergence that names neither the field nor the reason. Reading the field here
+        states both, before that solve runs.
+
+        Args:
+          name:
+            Name of the field, as `add_field` registered it
+          field_specs:
+            The entry `add_field` stored, whose `metric_mods` state whether the metric of
+            the field, or of each component of it, is taken in logarithm
+
+        Raises:
+          ValueError: the field, or a component of it taken in logarithm, reaches zero or
+            below
+        """
+        logged = field_specs["metric_mods"]["log"]
+        per_component = isinstance(logged, list)
+        figures = logged if per_component else [logged]
+        values = field_specs["field"].dat.data_ro
+        for index, use_log in enumerate(figures):
+            if not use_log:
+                continue
+
+            column = values[:, index] if per_component else values
+            lowest = self.comm.allreduce(column.min(), MPI.MIN)
+            if lowest <= 0:
+                raise ValueError(
+                    f"the metric of {name} is taken in logarithm, and the field reaches "
+                    f"{lowest:g} at its lowest, of a maximum of "
+                    f"{self.comm.allreduce(column.max(), MPI.MAX):g}: a field whose "
+                    "metric is taken in logarithm must stay positive, so the expression "
+                    "it is interpolated from must not reach zero"
+                )
+
     def adapt_mesh(self, initial: bool = False) -> None:
         """Adapts the mesh to the fields flagged for adaptation.
 
@@ -314,6 +352,7 @@ class AdaptiveSimulation(abc.ABC):
         for name, field_specs in self.fields.items():
             if field_specs["include_in_metric"]:
                 self.update_field(name)
+                self._require_positive_metric(name, field_specs)
 
         for call_count in range(self.adapt_calls):
             log(f"Adapt call #{call_count}")
