@@ -1,0 +1,13 @@
+name: Update pytest timings
+
+on:
+  schedule:
+    - cron: "5 4 1 * *"
+  workflow_dispatch:
+
+jobs:
+  build:
+    uses: g-adopt/workflows/.github/workflows/gadopt-update-test-timings.yml@main
+    secrets:
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
