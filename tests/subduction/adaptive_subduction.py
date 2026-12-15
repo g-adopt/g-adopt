@@ -194,7 +194,25 @@ class AdaptiveSubduction(AdaptiveSimulation):
         for field_name, expr in rheol_expr.items():
             space = W_DG0 if field_name in prms.discrete_fields else W
             field = Function(space, name=field_name)
+            # A tag is a category, and an average of one names no mechanism, so a
+            # discrete field states the tag of a cell. The continuous rheology is
+            # interpolated instead: the average a projection takes of the cells around a
+            # point undershoots below their range, which a viscosity cannot be and which
+            # a logarithm cannot take
             self.add_field(field_name, field, expr, prms.scales[field_name])
+
+        # The viscosity the cell holds, beside the mechanism it holds it for, since the
+        # tag is a category and a cell states one. The continuous field reads the
+        # expression at the nodes it shares with its neighbours, so a cell the bounds
+        # leave inside their range reads their bound where it meets a cell they clip, and
+        # no tag of that cell names the bound
+        cell_viscosity_name = "Viscosity (cell)"
+        self.add_field(
+            cell_viscosity_name,
+            Function(W_DG0, name=cell_viscosity_name),
+            rheol_expr["Viscosity"],
+            prms.scales["Viscosity"],
+        )
 
         radiogenic_heating_name = "Radiogenic heating"
         radiogenic_heating = material_heat_production(self.mesh, self.psi)

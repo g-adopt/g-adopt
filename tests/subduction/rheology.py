@@ -28,14 +28,17 @@ from utility import clip_expression, tensor_second_invariant
 # exponent, so it scales the capped value rather than capping it again
 EXPONENT_CAP = 60.0
 
-# Distance, relative to a bound, within which a viscosity the clip set to that bound is
-# taken to be the bound. The phases, and the bounds they are clipped to, are both
-# blends, and the geometric mean of values at a bound states it to a few units in the
-# last place, in either direction, so a comparison that reads the bound exactly follows
-# that round-off wherever the blend lands short of it. `active_deformation` reads its
-# bounds within this distance, so a cell at the cap names the cap rather than the
-# mechanism the clip overrode
-BOUND_TOLERANCE = 1e-12
+# Distance, relative to a bound, within which a viscosity at that bound is taken to be
+# the bound, `active_deformation` reading its bounds within it so that a cell at the cap
+# names the cap rather than the mechanism the clip overrode. Two things set it. The
+# bounds are blends of the phases, so the geometric mean states one only to within the
+# round-off of the blend, which an exact comparison would follow. And a creep law
+# approaches a bound continuously, so a cell a part in 1e12 below the cap is not clipped
+# yet reads as capped wherever the viscosity is pictured, while its tag names a
+# mechanism, and the tag, being categorical where the viscosity is not, turns the edge of
+# a bounded region into specks one cell at a time. A part in 1e4 covers both, four orders
+# coarser than the 1e-7 a float32 output resolves and far finer than a plot shows
+BOUND_TOLERANCE = 1e-4
 
 
 def deviatoric_stress(viscosity: Expr, strain_rate: Expr) -> Expr:
@@ -580,10 +583,10 @@ def active_deformation(
     mechanism where the yield criterion holds, and by the bounding tags where the
     viscosity sits at one of the bounds the rheology clips it to. The bounds are applied
     last, so that they report what governs the phase rather than the mechanism it would
-    otherwise have deformed by. Each bound is read within `BOUND_TOLERANCE`, since the
-    value the phases blend states it only to within the round-off of the blend, and a
-    comparison against the bound would report that round-off rather than the bound. The
-    dictionary of mechanisms is left as it arrives.
+    otherwise have deformed by. Each bound is read within `BOUND_TOLERANCE`, which
+    covers the round-off of the blend that states it, and the band in which a mechanism
+    approaches it without reaching it. The dictionary of mechanisms is left as it
+    arrives.
 
     Args:
       creep_laws:
