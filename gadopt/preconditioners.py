@@ -4411,9 +4411,9 @@ class _ProjectedRetainedOperator:
 #: a translation outside it keeps a part of order one.
 DECLARED_TRANSLATION_RTOL = 1e-6
 
-#: The factor on `eps sqrt(n)` that sets the round-off level of the scaled
+#: The factor on machine epsilon that sets the round-off level of the scaled
 #: coarse matrix of `_TranslationDeflation` (`_TranslationDeflation.check`).
-COARSE_ROUNDOFF_FACTOR = 10.0
+COARSE_ROUNDOFF_FACTOR = 1.0
 
 
 class _TranslationDeflation:
