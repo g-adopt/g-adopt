@@ -48,6 +48,29 @@ _VOLUME_REFERENCE = "volume_reference_"
 """Prefix of the name a material's volume reference is stated under."""
 
 
+def resident_memory() -> int | None:
+    """States the resident memory of this process, as the kernel counts it.
+
+    `resource.getrusage` reports the high-water mark of a process, which never falls, so
+    it states what a rank once held rather than what it holds. The kernel states the
+    current footprint in `/proc`, in kilobytes, and a platform that keeps no such file
+    states no figure rather than the wrong one.
+
+    Returns:
+      The resident set of this process, in kilobytes, or None where the kernel states it
+      nowhere this reads
+    """
+    try:
+        with open("/proc/self/status") as status:
+            for line in status:
+                if line.startswith("VmRSS:"):
+                    return int(line.split()[1])
+    except OSError:
+        return None
+
+    return None
+
+
 class SubductionDiagnostics:
     """Records what each frame of the case reports and draws the trench figure."""
 
@@ -305,7 +328,8 @@ class SubductionDiagnostics:
           convergence of the surface velocity, for whichever the run states.
         - The drift of the phase volumes from the ones the chain started from, which
           states whether the level sets conserve them.
-        - The cell count, then the peak memory of one rank and of the job, in GB.
+        - The cell count; the resident memory one rank holds now, at the mean and at
+          the heaviest; then the high-water mark of one rank and of the job, in GB.
 
         The second line gives the volume fraction of each material phase, then its mean
         velocity in m/yr.
@@ -314,10 +338,12 @@ class SubductionDiagnostics:
         so a phase thinner than a cell is carried by that quadrature rather than
         resolved. The two trench estimators resolve it to different lengths, which
         `trench` states for each: their difference is the offset between the interface
-        and the flow it drives. The peak memory is the resident set of the heaviest
-        rank, a high-water mark that never falls, so a scheduler charging the job for
-        the sum over its ranks reports more. The reductions are those of
-        `GeodynamicalDiagnostics`, which caches them until the fields they read change.
+        and the flow it drives. The resident memory is what the ranks hold at the moment
+        of the frame, while the high-water mark is what they once held: it never falls,
+        so it rises with the largest mesh a run reaches and stays there, and a scheduler
+        charging the job for the sum over its ranks reports more than the job holds. The
+        reductions are those of `GeodynamicalDiagnostics`, which caches them until the
+        fields they read change.
 
         Args:
           initial:
@@ -424,10 +450,26 @@ class SubductionDiagnostics:
         metres_per_year = parameters.distance_scale * parameters.myr_to_seconds / 1e6
 
         # `ru_maxrss` is the resident high-water mark of one process, in kilobytes,
-        # while a scheduler accounts the job for the sum over its ranks
+        # which never falls, so it states what a rank once held rather than what it
+        # holds, and the scheduler accounts the job for the sum over its ranks, which
+        # lifts for good at every remesh that redistributes the work. The kernel states
+        # the footprint the ranks hold now, which is what the job costs
         memory = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
         rank_memory = simulation.comm.allreduce(memory, MPI.MAX) / 1e6
         job_memory = simulation.comm.allreduce(memory, MPI.SUM) / 1e6
+        resident = resident_memory()
+        footprint = f"peak RSS {rank_memory:.1f} GB/rank, {job_memory:.1f} GB/job"
+        if resident is not None:  # A platform that states no footprint keeps the mark
+            mean_memory = (
+                simulation.comm.allreduce(resident, MPI.SUM)
+                / simulation.comm.size
+                / 1e6
+            )
+            heavy_memory = simulation.comm.allreduce(resident, MPI.MAX) / 1e6
+            footprint = (
+                f"RSS {mean_memory:.2f} GB/rank at the mean, {heavy_memory:.2f} at the "
+                f"heaviest | {footprint}"
+            )
         cells = simulation.comm.allreduce(simulation.mesh.cell_set.size, MPI.SUM)
 
         state = (
@@ -439,8 +481,7 @@ class SubductionDiagnostics:
             f"{viscosity_max * parameters.viscosity_scale:.2e}] Pa s | "
             f"T=[{temperature_min:.3f}, {temperature_max:.3f}]"
             f"{surface}{trench_text} | volumes drift={drift:.1e} | "
-            f"cells={cells} | peak RSS {rank_memory:.1f} GB/rank, "
-            f"{job_memory:.1f} GB/job"
+            f"cells={cells} | {footprint}"
         )
         phases = " | ".join(
             f"{material}: {volumes[material] / domain:.3f} vol, "

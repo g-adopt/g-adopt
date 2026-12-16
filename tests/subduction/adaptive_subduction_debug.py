@@ -24,17 +24,29 @@ anything the application keeps; the footprint either side of the trim states how
 that arena it can give back at all; the pages state what was never the allocator's to
 hold; and the files state which mapping holds it, down to a segment of shared memory
 that an unlinked file leaves behind.
+
+The timeline states what the census cannot: one row per time step of the footprint the
+ranks hold now, since the high-water mark a frame reports never falls and so states no
+growth until a run passes its heaviest mesh. The job states the switches that shape a
+run, so that the timeline of one variant reads against another's. `MEMORY_PROBE_STEPS`
+writes the rows, `MEMORY_PROBE_IO=0` leaves out the checkpoint, the output, and the
+figure, and `MEMORY_PROBE_TRIM=1` returns the heap to the system at the end of every
+step. A growth the `io` run states and the `noio` run does not is the writing's, one
+that both state is the solving's, and one the `trim` run does not state is a page the
+allocator kept.
 """
 
 import ctypes
 import gc
 import os
+import resource
 import tempfile
 import types
 import weakref
 from collections import Counter
 from collections.abc import Sequence
 from pathlib import Path
+from time import perf_counter
 from typing import NamedTuple
 
 from mpi4py import MPI
@@ -45,7 +57,33 @@ from gadopt import log
 # isort: off
 import parameters as prms
 from adaptive_subduction import AdaptiveSubduction, build_simulation
+from diagnostics import resident_memory
 # isort: on
+
+
+# What this run states, which the job that submits it sets
+TIMELINE_ENABLED = os.environ.get("MEMORY_PROBE_STEPS", "0") == "1"
+WRITES_ENABLED = os.environ.get("MEMORY_PROBE_IO", "1") == "1"
+TRIM_ENABLED = os.environ.get("MEMORY_PROBE_TRIM", "0") == "1"
+VARIANT = os.environ.get("MEMORY_PROBE_VARIANT", "run")
+
+TIMELINE_COLUMNS = (
+    "variant",
+    "step",
+    "time_Myr",
+    "wall_s",
+    "rss_lightest",
+    "rss_mean",
+    "rss_heaviest",
+    "peak_heaviest",
+    "heap_in_use",
+    "heap_free",
+    "pages_anonymous",
+    "pages_tables",
+    "pages_files",
+)
+"""What a row states, in the order it writes it: the variant, the step count, the model
+time in Myr, the wall time of the step in seconds, then figures in GB."""
 
 
 class AdaptiveSubductionDebug(AdaptiveSubduction):
@@ -275,6 +313,72 @@ class AdaptiveSubductionDebug(AdaptiveSubduction):
             self._retired_topologies = []
 
         self._retired_topologies.append(weakref.ref(self.mesh.topology))
+
+    def plot_diagnostics(self) -> None:
+        """Draws the trench figure, unless this run states the `noio` variant."""
+        if WRITES_ENABLED:
+            super().plot_diagnostics()
+
+    def record_measure(self) -> None:
+        """Adds the step to the timeline, then returns what it freed to the system.
+
+        A row states the footprint the ranks hold now, which the frame cannot: the mark
+        it reports never falls, so it states what a rank once held. The row is written
+        before the trim, so the next one states what the trim returned. Every rank
+        joins the reductions and the root alone writes, so a job of a hundred ranks
+        appends one line per step rather than a hundred of them.
+        """
+        super().record_measure()
+        if not TIMELINE_ENABLED:
+            return
+
+        now = perf_counter()
+        wall = now - getattr(self, "_timeline_clock", now)
+        self._timeline_clock = now
+        resident = resident_memory()
+        lightest, mean, heaviest = _spread(
+            self.comm, 0.0 if resident is None else resident / 1e6
+        )
+        if resident is None:  # A platform that states no current footprint
+            lightest = mean = heaviest = None
+        peak = (
+            self.comm.allreduce(
+                resource.getrusage(resource.RUSAGE_SELF).ru_maxrss, MPI.MAX
+            )
+            / 1e6
+        )
+        held = heap()
+        backed = pages()
+        row = (
+            VARIANT,
+            str(self.step),
+            f"{float(self.time) / prms.myr_to_seconds:.5f}",
+            f"{wall:.3f}",
+            _figure(lightest),
+            _figure(mean),
+            _figure(heaviest),
+            f"{peak:.4f}",
+            _figure(None if held is None else held.in_use),
+            _figure(None if held is None else held.free),
+            _figure(None if backed is None else backed.anonymous),
+            _figure(None if backed is None else backed.page_tables),
+            _figure(None if backed is None else backed.files),
+        )
+        if self.comm.rank == 0:
+            write_row(row)
+
+        if TRIM_ENABLED:
+            trim_heap()
+
+    def write_checkpoint(self, initial: bool = False) -> None:
+        """Writes a checkpoint, unless this run states the `noio` variant."""
+        if WRITES_ENABLED:
+            super().write_checkpoint(initial)
+
+    def write_output(self, initial: bool = False) -> None:
+        """Writes the output, unless this run states the `noio` variant."""
+        if WRITES_ENABLED:
+            super().write_output(initial)
 
 
 _GROWN_SHOWN = 4
@@ -699,21 +803,6 @@ def petsc_census(comm: MPI.Comm) -> Counter[str] | None:
     return None if text is None else _live_objects(text)
 
 
-def resident_memory() -> int:
-    """Evaluates the resident memory of this process, in kilobytes.
-
-    `resource.getrusage` reports the high-water mark of a process, which never falls, so
-    it cannot show a collection handing memory back. The kernel reports the current
-    footprint in `/proc`, which can.
-    """
-    with open("/proc/self/status") as status:
-        for line in status:
-            if line.startswith("VmRSS:"):
-                return int(line.split()[1])
-
-    raise RuntimeError("The kernel reports no resident memory for this process.")
-
-
 def _libc() -> ctypes.CDLL | None:
     """Opens the C library of this process, which glibc names `libc.so.6`.
 
@@ -911,6 +1000,41 @@ def mapped_memory() -> dict[str, tuple[int, float]]:
     return memory
 
 
+def _figure(value: float | None, places: int = 4) -> str:
+    """States a figure of a timeline row, or states nothing where none was read.
+
+    Args:
+      value:
+        The figure, or None where the platform states no such thing
+      places:
+        The decimals to state
+
+    Returns:
+      The figure at those decimals, or an empty field
+    """
+    return "" if value is None else f"{value:.{places}f}"
+
+
+def write_row(row: Sequence[str]) -> None:
+    """Appends one row to the timeline, which the root rank alone writes.
+
+    The rows of a run are one file, named with the columns its header states, so that a
+    reader takes the timeline of a variant as a table without the log beside it.
+
+    Args:
+      row:
+        The figures of the step, already stated at their precision, in the order
+        `TIMELINE_COLUMNS` names them
+    """
+    Path("steps").mkdir(exist_ok=True)
+    path = Path("steps/timeline.csv")
+    if not path.exists():
+        path.write_text(",".join(TIMELINE_COLUMNS) + "\n")
+
+    with path.open("a") as timeline:
+        timeline.write(",".join(row) + "\n")
+
+
 def write_segments(label: str, memory: dict[str, tuple[int, float]]) -> None:
     """Records the files this process maps, for a later look at what grew.
 
@@ -1093,6 +1217,10 @@ def write_memory_map() -> None:
 
 if __name__ == "__main__":
     write_memory_map()  # Name the libraries a core of this run holds
+    log(
+        f"Memory probe: variant {VARIANT}, timeline {TIMELINE_ENABLED}, "
+        f"writes {WRITES_ENABLED}, trim {TRIM_ENABLED}"
+    )
     if not PETSc.Log().isActive():
         # The object table the probe reads states what logging records, so a run that
         # was not asked for `-log_view` states it from here instead
