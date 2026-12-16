@@ -51,24 +51,34 @@ def generate_mesh(
     vertical_resolutions = mesh_layers["vertical_resolution"]
     if len(thicknesses) != len(vertical_resolutions):
         raise ValueError(
-            "Mesh layer thicknesses and vertical resolutions must have equal lengths."
+            f"The mesh states {len(thicknesses)} layer thicknesses and "
+            f"{len(vertical_resolutions)} vertical resolutions, and the two must state "
+            "one of each per layer."
         )
-    if not thicknesses or any(value <= 0.0 for value in thicknesses):
-        raise ValueError("Mesh layer thicknesses must be positive and non-empty.")
-    if any(value <= 0.0 for value in vertical_resolutions):
-        raise ValueError("Mesh layer vertical resolutions must be positive.")
-    if mesh_layers["horizontal_resolution"] <= 0.0:
-        raise ValueError("Mesh horizontal resolution must be positive.")
+    if not thicknesses:
+        raise ValueError("The mesh states no layer, and must state at least one.")
+    if min(thicknesses) <= 0.0:
+        raise ValueError(
+            f"The mesh states a layer thickness of {min(thicknesses)}, and every "
+            "thickness must be positive."
+        )
+    if min(vertical_resolutions) <= 0.0:
+        raise ValueError(
+            f"The mesh states a vertical resolution of {min(vertical_resolutions)}"
+            ", and every resolution must be positive."
+        )
+    horizontal_resolution = mesh_layers["horizontal_resolution"]
+    if horizontal_resolution <= 0.0:
+        raise ValueError(
+            f"The mesh states a horizontal resolution of {horizontal_resolution}, and "
+            "it must be positive."
+        )
 
     gmsh.initialize()
     gmsh.model.add("mesh")
 
-    point_1 = gmsh.model.geo.addPoint(
-        0.0, 0.0, 0.0, mesh_layers["horizontal_resolution"]
-    )
-    point_2 = gmsh.model.geo.addPoint(
-        domain_dims[0], 0.0, 0.0, mesh_layers["horizontal_resolution"]
-    )
+    point_1 = gmsh.model.geo.addPoint(0.0, 0.0, 0.0, horizontal_resolution)
+    point_2 = gmsh.model.geo.addPoint(domain_dims[0], 0.0, 0.0, horizontal_resolution)
 
     line_1 = gmsh.model.geo.addLine(point_1, point_2)
 
@@ -150,7 +160,7 @@ def tensor_second_invariant(tensor: Expr, regularisation: float = 0.0) -> Expr:
         dividing by it never divides by zero
 
     Returns:
-      The square root of half the double contraction of the tensor with itself, plus the
-      square of `regularisation`
+      The square root of the sum of half the double contraction of the tensor with
+      itself and the square of `regularisation`
     """
     return fd.sqrt(fd.inner(tensor, tensor) / 2.0 + regularisation**2.0)

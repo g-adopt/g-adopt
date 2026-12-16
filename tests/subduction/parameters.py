@@ -190,10 +190,10 @@ eta_bounds = {"minimum": 1e18, "maximum": 1e25}
 # phase that yields
 plastic_deformation_params = {
     "mantle": {"surf_strength": 2e6, "max_strength": 1e10, "friction_coeff": 0.25},
-    "weak layer": {"surf_strength": 2e6, "max_strength": 1e10, "friction_coeff": 0.02},
-    "upper crust": {"surf_strength": 2e7, "max_strength": 1e10, "friction_coeff": 0.15},
-    "lower crust": {"surf_strength": 2e7, "max_strength": 1e10, "friction_coeff": 0.15},
-    "lithosphere": {"surf_strength": 2e6, "max_strength": 1e10, "friction_coeff": 0.2},
+    "weak layer": {"surf_strength": 2e6, "max_strength": 1e10, "friction_coeff": 0.015},
+    "upper crust": {"surf_strength": 2e7, "max_strength": 1e10, "friction_coeff": 0.1},
+    "lower crust": {"surf_strength": 2e7, "max_strength": 1e10, "friction_coeff": 0.1},
+    "lithosphere": {"surf_strength": 2e6, "max_strength": 1e10, "friction_coeff": 0.15},
 }
 viscous_creep_params = {
     "upper": {
@@ -205,13 +205,13 @@ viscous_creep_params = {
                 "act_vol": 4e-6,
             },
             "dislocation": {
-                "prefactor": 1e-17,
+                "prefactor": 2e-17,
                 "n": 3.5,
                 "act_nrg": 5.4e5,
                 "act_vol": 1.2e-5,
             },
             "Peierls": {
-                "prefactor": 1e-144,
+                "prefactor": 1e-143,
                 "n": 20.0,
                 "act_nrg": 5.4e5,
                 "act_vol": 1e-5,
@@ -225,13 +225,13 @@ viscous_creep_params = {
                 "act_vol": 4e-6,
             },
             "dislocation": {
-                "prefactor": 1e-17,
+                "prefactor": 2e-17,
                 "n": 3.5,
                 "act_nrg": 5.4e5,
                 "act_vol": 1.2e-5,
             },
             "Peierls": {
-                "prefactor": 1e-144,
+                "prefactor": 1e-143,
                 "n": 20.0,
                 "act_nrg": 5.4e5,
                 "act_vol": 1e-5,
@@ -239,17 +239,17 @@ viscous_creep_params = {
         },
         "upper crust": {
             "dislocation": {
-                "prefactor": 8.57e-28,
+                "prefactor": 9e-28,
                 "n": 4.0,
-                "act_nrg": 2.23e5,
+                "act_nrg": 2.2e5,
                 "act_vol": 0.0,
             }
         },
         "lower crust": {
             "dislocation": {
-                "prefactor": 2.9e-22,
+                "prefactor": 3e-22,
                 "n": 4.7,
-                "act_nrg": 4.85e5,
+                "act_nrg": 4.9e5,
                 "act_vol": 0.0,
             }
         },
@@ -261,13 +261,13 @@ viscous_creep_params = {
                 "act_vol": 4e-6,
             },
             "dislocation": {
-                "prefactor": 1e-17,
+                "prefactor": 2e-17,
                 "n": 3.5,
                 "act_nrg": 5.4e5,
                 "act_vol": 1.2e-5,
             },
             "Peierls": {
-                "prefactor": 1e-144,
+                "prefactor": 1e-143,
                 "n": 20.0,
                 "act_nrg": 5.4e5,
                 "act_vol": 1e-5,
@@ -333,6 +333,8 @@ mumps_options = {"mat_mumps_icntl_13": 1, "mat_mumps_icntl_28": 1}
 
 # Time loop
 subcycles = 1
+# Time steps a block states before the mesh is adapted, which is also the span the
+# remesh report of `adaptive_subduction_debug` closes
 iterations = 16
 # The equation the level sets reinitialise with, the gradient it reads, and the number
 # of advection steps between two reinitialisations: `parameswaran` integrates Eq. 17 of
@@ -371,7 +373,7 @@ age_overriding = 20.0 * myr_to_seconds
 # is the crust and the lithosphere of `layer_depths`: they span the trench to
 # `domain_dims[0] - overriding_plate_margin`, and the background phase fills the strip
 # beyond. Zero extends them to the right boundary
-overriding_plate_margin = 1e5 / distance_scale  # 100 km
+overriding_plate_margin = 0.0 / distance_scale
 # Width over which the continental geotherm passes to the ocean at the edge of the
 # overriding plate, which ends `overriding_plate_margin` short of the right boundary and
 # which the background phase fills beyond. The ocean that takes over there is a plate of
@@ -394,6 +396,9 @@ layer_depths = {
 # The phases carrying radiogenic heating, that is the crust, as opposed to the
 # lithosphere beneath it
 crustal_phases = tuple(phase for phase in layer_depths if "crust" in phase)
+# The heat production of the crust at the surface, in W/m3, and the length it decays
+# over with depth. The energy equation reads it through `heat_production`, which leaves
+# the phases that carry it to the caller
 d = 9e3
 rho_H0 = 6e-6
 trench_coords = (domain_dims[0] / 2.0, domain_dims[1])

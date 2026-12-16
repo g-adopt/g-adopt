@@ -8,8 +8,8 @@ and calls them.
 
 They answer different questions. `level_set_outcrop` returns where the interface
 between the incoming and the overriding plate reaches the surface, which the weak-layer
-level set places to within the spacing of the boundary vertices, and which jumps by tens
-of kilometres whenever the buried tongue of that layer is buried and returns.
+level set places to within the spacing of the boundary vertices, and which jumps by
+tens of kilometres whenever the tongue that layer returns as is buried and re-emerges.
 `convergence_peak` returns where the surface velocity falls fastest, which is the plate
 boundary itself, and which follows the flow rather than the level-set profile. The two
 are reported side by side because they agree in a run that is behaving and part company
@@ -48,9 +48,9 @@ def _parabola_vertex(
         The sample after the maximum
 
     Returns:
-      The abscissa of the peak, or that of the middle sample where the three samples
-      lie on a line, curve upwards and so hold a trough rather than a peak, or put the
-      peak outside the three of them
+      The abscissa of the peak, or that of the middle sample where the three samples lie
+      on a line, curve upwards and so hold a trough, or put the peak on or beyond either
+      outer sample
     """
     (x_0, y_0), (x_1, y_1), (x_2, y_2) = left, middle, right
 
@@ -75,7 +75,8 @@ def convergence_peak(profile: list[tuple[float, float]], span: float) -> float |
     velocity is resolved over tens of kilometres, so their difference reports the
     discretisation rather than the plate boundary. The fall is largest where the surface
     flow converges, which is the plate boundary, and `_parabola_vertex` then places the
-    maximum below the spacing of the vertices.
+    maximum between the vertices that bracket it, at a finer resolution than their
+    spacing.
 
     Args:
       profile:
@@ -86,7 +87,7 @@ def convergence_peak(profile: list[tuple[float, float]], span: float) -> float |
 
     Returns:
       The horizontal coordinate of the steepest fall, or `None` when the profile is too
-      short to hold one
+      short to hold one or `span` is not positive
 
     Note:
       The two boundaries pin the velocity, so a fall read close to either end describes
@@ -134,10 +135,10 @@ def level_set_outcrop(profile: list[tuple[float, float]]) -> float | None:
     The interface outcrops where the level set falls through 0.5 on the top boundary,
     and it does so at more than one place: the phase covers the incoming plate, so it
     crosses again in the far field, and near the trench the free surface dips below the
-    band the interface bounds, which buries the crossing for tens of kilometres before
-    the phase returns as a narrow tongue. The trench is the crossing that ends the
-    longest stretch of boundary the phase holds, which identifies it at any time of a
-    run without knowledge of where the trench was before.
+    band the level set states its interface in, which buries the crossing for tens of
+    kilometres before the phase returns as a narrow tongue. The trench is the crossing
+    that ends the longest stretch of boundary the phase holds, which identifies it at
+    any time of a run without knowledge of where the trench was before.
 
     Args:
       profile:
@@ -153,8 +154,9 @@ def level_set_outcrop(profile: list[tuple[float, float]]) -> float | None:
       of them by linear interpolation of their values. It therefore moves in steps of a
       vertex spacing, and jumps by tens of kilometres when the tongue the phase returns
       as is buried and re-emerges. That wander is reported as it stands rather than
-      smoothed, and `convergence_peak` states independently where the flow converges,
-      so a step there reports the interface rather than the plate boundary.
+      smoothed, and `convergence_peak` locates the plate boundary independently, so a
+      jump of the outcrop that the convergence does not share reports the interface
+      rather than the flow.
     """
     if len(profile) < 2:
         return None

@@ -37,7 +37,7 @@ EXPONENT_CAP = 60.0
 # continuously, so a cell a part in 1e12 below the cap is not clipped yet reads as
 # capped wherever the viscosity is pictured, while its tag names a mechanism, and the
 # tag, being categorical where the viscosity is not, turns the edge of a bounded region
-# into specks one cell at a time. A part in 1e4 covers both, four orders coarser than
+# into specks one cell at a time. A part in 1e4 covers both, three orders coarser than
 # the 1e-7 a float32 output resolves and far finer than a plot shows
 BOUND_TOLERANCE = 1e-4
 
@@ -66,11 +66,10 @@ def _dominant_creep(
       The tag of the mechanism of the lowest viscosity
     """
     creep, viscosity = creep_laws.popitem()
-    # The minimum is raised before the test, so that the test asks whether this
-    # mechanism holds the lowest viscosity met so far; against the previous minimum, it
-    # would select the mechanism looked at before it
-    visc_min = fd.min_value(viscosity, visc_min)
+    # The scan keeps the tag of the mechanism whose viscosity is the lowest met so far,
+    # and a tie hands it to the mechanism the scan reaches next
     def_mech = fd.conditional(viscosity <= visc_min, deformation_tags[creep], def_mech)
+    visc_min = fd.min_value(viscosity, visc_min)
 
     if len(creep_laws) == 0:
         return def_mech
@@ -92,7 +91,8 @@ def _log_strain_rate(
       mechanism_params:
         The creep law of every mechanism of the phase
       energies:
-        The Arrhenius exponent of every mechanism, capped
+        The Arrhenius energy of every mechanism over `R T`, that is its stress exponent
+        times the capped exponent of its viscosity
       log_tau:
         The log of the stress the mechanisms share
 
@@ -206,7 +206,7 @@ def _newton_partition(
     strain_rate_sec_inv: Expr,
     mechanism_params: dict[str, dict[str, float]],
     bounds: dict[str, float | Expr],
-    iterations: int = 8,
+    iterations: int | None = None,
     tolerance: float | None = None,
 ) -> dict[str, Expr]:
     """Solves the partition of the mechanisms from the stress they share.
@@ -215,9 +215,9 @@ def _newton_partition(
     rate of the phase: `sum_m strain_rate_m(stress) = strain_rate`. That equation has a
     single root, its left-hand side increasing with the stress, so Newton on the log of
     the stress converges to it at every node, whatever the spread of the stress
-    exponents. Everything is evaluated in logs, the only form in which a stress exponent
-    of 20 stays finite, and a node whose stress stops moving keeps the iterate it
-    reached, so each node stops at its own tolerance.
+    exponents. The iteration is evaluated in logs, the only form in which a stress
+    exponent of 20 stays finite, and a node whose stress stops moving keeps the iterate
+    it reached, so each node stops at its own tolerance.
 
     Args:
       pressure:
@@ -231,7 +231,8 @@ def _newton_partition(
       bounds:
         The wide `minimum` and `maximum` each mechanism is clipped to
       iterations:
-        The Newton iterations to unroll, each one a creep-law evaluation per mechanism
+        The Newton iterations to unroll, each one a creep-law evaluation per mechanism,
+        defaulting to `parameters.partition_iterations`
       tolerance:
         The change of the log stress that settles a node, defaulting to
         `parameters.partition_tolerance`
@@ -279,6 +280,7 @@ def _newton_partition(
     if len(mechanism_params) < 2:
         raise ValueError("A partition needs at least two mechanisms.")
 
+    iterations = prms.partition_iterations if iterations is None else iterations
     tolerance = prms.partition_tolerance if tolerance is None else tolerance
 
     # The strain rate of a mechanism carries the energy over `R T` alone, that is `n`
@@ -382,7 +384,7 @@ def active_deformation(
     creep_laws: dict[str, Expr],
     deformation_tags: dict[str, int],
     visc_bounds: dict[str, float | Expr],
-    yield_criterion: Expr,
+    yield_criterion: Expr | None,
     viscosity: Expr,
 ) -> Expr:
     """Selects the deformation mechanism that governs a material phase.
@@ -404,7 +406,8 @@ def active_deformation(
       visc_bounds:
         The `minimum` and `maximum` the viscosity is clipped to
       yield_criterion:
-        Whether the stress reaches the yield strength
+        Whether the stress reaches the yield strength, or `None` where the run states no
+        plastic law, the tag then naming the viscous mechanism alone
       viscosity:
         The viscosity the phase ends up with
 
@@ -418,7 +421,7 @@ def active_deformation(
         def_mech = _dominant_creep(
             creep_laws.copy(), deformation_tags, len(creep_laws) * 1e30
         )
-    if prms.plastic_deformation:
+    if yield_criterion is not None:
         def_mech = fd.conditional(
             yield_criterion, deformation_tags["plastic"], def_mech
         )
@@ -475,19 +478,6 @@ def effective_viscosity(
         viscosity = clip_expression(viscosity, **bounds)
 
     return viscosity
-
-
-def per_second(invariant: Expr) -> Expr:
-    """Converts a second invariant in the units of `time_scale` to 1/s.
-
-    Args:
-      invariant:
-        The second invariant of a dimensionless tensor
-
-    Returns:
-      The invariant, in 1/s
-    """
-    return invariant / prms.time_scale
 
 
 def plastic_deformation(
@@ -577,7 +567,7 @@ def strain_rate_invariant(strain_rate: Expr) -> Expr:
 
 
 def viscosity_strain_rate_balance(
-    strain_rate: Expr,
+    strain_rate_sec_inv: Expr,
     pressure: Expr,
     temperature: Expr,
     viscous_creep_params: dict[
@@ -600,8 +590,8 @@ def viscosity_strain_rate_balance(
     solve differentiates it as a whole.
 
     Args:
-      strain_rate:
-        The strain-rate tensor of the flow
+      strain_rate_sec_inv:
+        The second invariant of the strain rate of the flow, in 1/s
       pressure:
         The pressure the mechanisms creep at
       temperature:
@@ -616,18 +606,17 @@ def viscosity_strain_rate_balance(
         The materials to evaluate, defaulting to those `parameters` requests
 
     Returns:
-      The viscosity of every mechanism and the effective viscosity of the phase, keyed
-      by mantle and material
+      The `mechanisms` of every phase and its `effective` viscosity, keyed by mantle and
+      material
 
     Raises:
-      ValueError: A mantle states no law, or states the laws of each material by name
-        and a requested material has none
+      ValueError: A mantle states no law, mixes the two ways of keying them, or states
+        the laws of each material by name and a requested material has none
     """
     # Only the requested materials are computed, so that the creep-law parameters may
     # describe more phases than a given run includes
     materials = prms.materials if materials is None else materials
 
-    strain_rate_sec_inv = per_second(strain_rate_invariant(strain_rate))
     # The mechanisms are clipped only widely, so that the bounds the run requests apply
     # to the effective viscosity alone
     bounds_wide = {"minimum": 1e15, "maximum": 1e30}
@@ -719,7 +708,7 @@ def yield_strength(
     """Evaluates the yield strength of a plastic material.
 
     The strength starts from its surface value and grows with pressure at the friction
-    coefficient, capped at the strength that coefficient cannot exceed.
+    coefficient, capped at the strength the friction law cannot exceed.
 
     Args:
       pressure:

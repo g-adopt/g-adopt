@@ -1,11 +1,11 @@
 """Reports the state of the subduction case and draws the trench figure.
 
 `SubductionDiagnostics` holds what the case reports at every frame and what the figure
-tracks: the material indicators, the top-boundary sampler, the two trench estimators of
-`trench`, the records they feed, and the peak memory of the job. The case builds one of
-these in `set_up` and calls `record` from its `diagnostics` and `plot` from its
-`plot_diagnostics`, so that neither the physics of the case nor the arithmetic of the
-frame sits in the same method.
+tracks: the material indicators, the top-boundary sampler, the positions the two
+estimators of `trench` state, the records those feed, and the references the retreat
+and the drift are measured from. The case builds one of these in `set_up`, and calls
+`record` from its `diagnostics` and `plot` from its `plot_diagnostics`, so that neither
+the physics of the case nor the arithmetic of the frame sits in the same method.
 
 The object survives a remesh, because the records and the figure do, while the samplers
 and the indicators hold functions on the mesh they were built on and `rebuild` makes
@@ -13,8 +13,9 @@ them once more. `set_up` runs again after every adaptation, so the case calls `r
 there.
 
 The first rank alone draws the figure and writes it. Matplotlib is imported inside
-`plot`, so a rank that never draws never builds its font cache: the warnings a job
-prints when its ranks race for the lock of that cache then cannot arise.
+`plot`, once the rank and the records have settled that this rank draws, so a rank that
+never draws never builds its font cache: the warnings a job prints when its ranks race
+for the lock of that cache then cannot arise.
 """
 
 import resource
@@ -34,7 +35,8 @@ from trench import convergence_peak, level_set_outcrop
 # isort: on
 
 _SURFACE_FLOW_SHARE = 0.2
-"""Share of the peak speed the top boundary must carry before it states a flow."""
+"""Share of the peak speed the spread of the top boundary's velocity must reach before
+the boundary states a flow."""
 
 _TRENCH_REFERENCES = {
     "_reference_level_set": "trench_reference_level_set",
@@ -59,7 +61,8 @@ class SubductionDiagnostics:
 
         Args:
           simulation:
-            The simulation whose fields the frames read, taken as the case leaves it
+            The simulation whose fields the frames read, once its `set_up` has built
+            them
           parameters:
             The module holding the case's parameters, `parameters` by default
           started:
@@ -113,9 +116,9 @@ class SubductionDiagnostics:
     def checkpoint_state(self) -> dict[str, float]:
         """States the positions the retreat and the volume drift are measured from.
 
-        The first frame of a chain records them, and a restart that reads them back
-        states the retreat and the drift of the chain it continues rather than of the
-        span it covers itself.
+        The first frame of a chain that holds a position records the references, and a
+        restart that reads them back states the retreat and the drift of the chain it
+        continues rather than of the span it covers itself.
 
         Returns:
           Each reference that is held, keyed by the name it is written under
@@ -140,31 +143,34 @@ class SubductionDiagnostics:
         states. The retreat reads from the same reference the log reports from, so a
         restart that continued a chain draws its retreat from where that chain began
         rather than from the frame it resumed at. The records are drawn as they stand,
-        since the point of the two is the difference between them: the outcrop steps by a
-        cell of the boundary whenever the grazing tongue is buried and returns, while the
-        convergence moves with the flow, and averaging either would hide what the other
-        states.
+        since the point of the two is the difference between them: the outcrop steps by
+        the spacing of the boundary vertices whenever the grazing tongue is buried and
+        returns, while the convergence moves with the flow, and averaging either would
+        hide what the other states.
 
         The lines follow the records every step, while the figure is written only when
-        the simulation writes an output: rendering it costs a few diagnostics frames,
-        and the file then sits beside `output.pvd` rather than being rewritten at every
-        step.
+        the simulation writes an output: rendering it takes as long as a few frames of
+        diagnostics, and the file then sits beside `output.pvd` rather than being
+        rewritten at every step.
 
-        Only the first rank draws and writes anything: the records are gathered on every
-        rank, in `record`, while the figure belongs to the first rank alone.
+        Only the first rank draws and writes anything: the profiles are gathered on
+        every rank, in `_profile`, so every rank records the same positions, while the
+        figure belongs to the first rank alone.
 
         Args:
           path:
             The file the figure is written to, beside the output of the run
         """
-        import matplotlib.pyplot as plt
-
         simulation = self.simulation
         if simulation.comm.rank != 0:
             return
 
         if not self.times:
             return
+
+        # Imported once the guards have settled that this rank draws, so a rank that
+        # never draws never builds the font cache
+        import matplotlib.pyplot as plt
 
         series = (
             (
@@ -202,17 +208,13 @@ class SubductionDiagnostics:
 
         kilometres = self.prms.distance_scale / 1e3
         for name, positions, _, attribute in series:
-            # The retreat reads from the reference the log reports from, which a
-            # checkpoint restores, and from the first frame that states a position when
-            # none is held: a frame an estimator states none for is a gap, not a zero
+            # The retreat reads from the reference the log reports from, which `record`
+            # states at the first frame that holds a position and a checkpoint restores:
+            # a frame an estimator states none for is a gap, not a zero
             reference = getattr(self, attribute)
-            reference = (
-                next((position for position in positions if position is not None), None)
-                if reference is None
-                else reference * kilometres
-            )
             if reference is None:
                 continue
+            reference *= kilometres
             recorded = [
                 np.nan if position is None else position for position in positions
             ]
@@ -269,9 +271,11 @@ class SubductionDiagnostics:
             for node in fd.DirichletBC(space, 0.0, simulation.boundary.top).nodes
             if node < space.dof_dset.size
         ]
-        # The material indicators nest the level sets the way `material_field` nests
-        # them: the last phase claims its region first, each earlier phase claims what
-        # the later ones leave, and the background phase is what none of them claims
+        # The material indicators nest the level sets: the last phase claims its region
+        # first, each earlier phase claims what the later ones leave, and the background
+        # phase is what none of them claims. `material_field` states the weights another
+        # way, `material_phase_weights` giving every phase its own level set and the
+        # background what the weights leave
         self.indicators = {}
         unclaimed = 1.0
         for material, psi in reversed(
@@ -297,8 +301,8 @@ class SubductionDiagnostics:
           solver integrates.
         - The free-surface range in m, when the run carries a free surface.
         - The trench position in km with its retreat from the first frame of the chain,
-          positive oceanward, from the outcrop of the weak layer and from the convergence
-          of the surface velocity, for whichever the run states.
+          positive oceanward, from the outcrop of the weak layer and from the
+          convergence of the surface velocity, for whichever the run states.
         - The drift of the phase volumes from the ones the chain started from, which
           states whether the level sets conserve them.
         - The cell count, then the peak memory of one rank and of the job, in GB.
@@ -317,9 +321,10 @@ class SubductionDiagnostics:
 
         Args:
           initial:
-            Whether these are the initial diagnostics. The references the retreat and
-            the drift are measured from are recorded when none is held, which a
-            restored checkpoint supplies
+            Whether these are the initial diagnostics, which the wall time states as
+            `setup` rather than as `step`. The references the retreat and the drift are
+            measured from are recorded whenever none is held, whatever this says, since
+            a restored checkpoint supplies them where no frame states them
 
         Returns:
           The two lines the frame logs, the state first and the phases second

@@ -39,10 +39,11 @@ class AdaptiveSubduction(AdaptiveSimulation):
         state, and the Newton solve that follows starts from the field the iterations
         leave.
 
-        The first solve takes the reference viscosity: a velocity of zero implies a
-        uniform strain rate, so the cap states a uniform viscosity as well, and a solve
-        there moves the flow far less than one at the reference does, which leaves the
-        iteration with little to carry into the next solve.
+        The first solve takes the reference viscosity rather than the cap. A velocity of
+        zero implies a uniform strain rate, so the creep laws state a uniform viscosity
+        there, the uniform cap of every phase, and a solve at that viscosity moves the
+        flow far less than one at the reference does, which would leave the iteration
+        with little to carry into the next solve.
 
         The iterations stop once the velocity moves less than
         `parameters.picard_tolerance` relative to itself, or after
@@ -95,9 +96,9 @@ class AdaptiveSubduction(AdaptiveSimulation):
 
         Args:
           initial:
-            Whether these are the initial diagnostics, in which case the reference
-            material volumes and trench positions are recorded rather than compared
-            against
+            Whether these are the initial diagnostics, which the frame states as `setup`
+            rather than as `step`; the references the retreat and the drift are measured
+            from are recorded whenever none is held
         """
         for line in self._diagnostics.record(initial=initial):
             log(line)
@@ -107,7 +108,6 @@ class AdaptiveSubduction(AdaptiveSimulation):
         # time, so the clock starts before the solvers are built
         self._setup_started = perf_counter()
 
-        # Set up solvers
         self.set_up(initial=True)
         if self.restart_file is not None:
             # The checkpoint holds every field, so there is nothing to initialise and no
@@ -137,8 +137,8 @@ class AdaptiveSubduction(AdaptiveSimulation):
     def plot_diagnostics(self) -> None:
         """Writes the trench figure, which the first rank alone draws.
 
-        `diagnostics.SubductionDiagnostics.plot` states what the figure carries and why
-        it is written only when the simulation writes an output.
+        `diagnostics.SubductionDiagnostics.plot` states what the figure carries, and why
+        it is written only on a step that writes an output.
         """
         self._diagnostics.plot()
 
@@ -204,8 +204,8 @@ class AdaptiveSubduction(AdaptiveSimulation):
         # The viscosity the cell holds, beside the mechanism it holds it for, since the
         # tag is a category and a cell states one. The continuous field reads the
         # expression at the nodes it shares with its neighbours, so a cell the bounds
-        # leave inside their range reads their bound where it meets a cell they clip, and
-        # no tag of that cell names the bound
+        # leave inside their range reads their bound where it meets a cell they clip,
+        # and no tag of that cell names the bound
         cell_viscosity_name = "Viscosity (cell)"
         self.add_field(
             cell_viscosity_name,
@@ -260,18 +260,6 @@ class AdaptiveSubduction(AdaptiveSimulation):
                 "delta_rho": 1.0,
                 "T0": 0.0,
             }
-
-            if prms.free_surface:
-                RaFS = prms.Ra * prms.BFS
-                stokes_bcs[self.boundary.top] = {
-                    "free_surface": {
-                        "RaFS": RaFS,
-                        "exact_normal": True,
-                        "auto_volume_multiplier": True,
-                    }
-                }
-            else:
-                stokes_bcs[self.boundary.top] = {"uy": 0.0}
         else:
             delta_rho_material = material_field(
                 self.psi,
@@ -305,20 +293,26 @@ class AdaptiveSubduction(AdaptiveSimulation):
                 "T0": prms.T_surf,
             }
 
-            if prms.free_surface:
-                stokes_bcs[self.boundary.top] = {
-                    "free_surface": {
-                        "delta_rho_fs": prms.rho["mantle"] - prms.rho_water,
-                        "exact_normal": True,
-                        "auto_volume_multiplier": True,
-                    }
-                }
-            else:
-                stokes_bcs[self.boundary.top] = {"uy": 0.0}
-
         if prms.free_surface:
+            # The water above the plate enters the free-surface condition as the
+            # buoyancy of its density contrast in dimensionless units, and as the
+            # contrast itself in dimensional ones. A prescribed normal velocity states
+            # no nullspace, the surface being held in place
+            surface = (
+                {"RaFS": prms.Ra * prms.BFS}
+                if prms.dimensionless
+                else {"delta_rho_fs": prms.rho["mantle"] - prms.rho_water}
+            )
+            stokes_bcs[self.boundary.top] = {
+                "free_surface": {
+                    **surface,
+                    "exact_normal": True,
+                    "auto_volume_multiplier": True,
+                }
+            }
             nullspace_args = {}
         else:
+            stokes_bcs[self.boundary.top] = {"uy": 0.0}
             stokes_nullspace = create_stokes_nullspace(Z)
             nullspace_args = {
                 "nullspace": stokes_nullspace,
@@ -407,12 +401,14 @@ def build_simulation(
     """
     mesh = None  # A restart reads the mesh from its checkpoint instead
     if prms.restart is None:
-        match prms.mesh_generation:  # Mesh generation
+        match prms.mesh_generation:
             case "firedrake":
                 mesh = RectangleMesh(
                     *prms.mesh_elements, *prms.domain_dims, quadrilateral=False
                 )
             case "gmsh":
+                # Gmsh writes the mesh on the root, which `Mesh` then reads on every
+                # rank, so the ranks wait for the file to be complete
                 if MPI.COMM_WORLD.rank == 0:
                     generate_mesh(prms.domain_dims, prms.mesh_layers)
 

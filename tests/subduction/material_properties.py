@@ -9,7 +9,6 @@ import parameters as prms
 from rheology import (
     active_deformation,
     deviatoric_stress,
-    per_second,
     plastic_deformation,
     shared_creep_laws,
     strain_rate_invariant,
@@ -26,8 +25,9 @@ def _blend(
 ) -> Expr:
     """Blends a value of each material phase over the phases of the run.
 
-    The phases are stated once, as the dictionary `parameters.materials` orders, and
-    `material_field` states both the blend and the shares it applies.
+    The phases are stated once, in the order `parameters.materials` states them, whose
+    first entry is the background phase that no level set encloses: `material_field`
+    states both the blend and the shares it applies.
 
     Args:
       psi:
@@ -207,7 +207,9 @@ def material_viscosity(
     """
     epsilon_dot = fd.sym(fd.grad(u))
     epsilon_dot_ii = strain_rate_invariant(epsilon_dot)
-    epsilon_dot_sec_inv = per_second(epsilon_dot_ii)
+    # The creep laws are stated in 1/s, so the invariant leaves the units of the model,
+    # where `time_scale` is the second
+    epsilon_dot_sec_inv = epsilon_dot_ii / prms.time_scale
 
     depth = prms.domain_dims[1] - fd.SpatialCoordinate(u.ufl_domain())[1]
     # The following pressure and temperature are dimensional
@@ -226,7 +228,7 @@ def material_viscosity(
     eta_bounds = _material_bounds(psi)
 
     eta_viscous = viscosity_strain_rate_balance(
-        epsilon_dot, lith_pres, T_full, prms.viscous_creep_params, eta_bounds
+        epsilon_dot_sec_inv, lith_pres, T_full, prms.viscous_creep_params, eta_bounds
     )
 
     # The effective viscosity of each phase, its upper and lower mantle entries blended
@@ -267,8 +269,11 @@ def material_viscosity(
         eta_material = fd.conditional(
             yield_criterion, eta_plastic_material, eta_viscous_effective_material
         )
+        # The tag names the plastic mechanism only where the run states that law
+        yield_tag = yield_criterion
     else:
         eta_material = eta_viscous_effective_material
+        yield_tag = None
 
     # The mechanism that governs each phase in each mantle, then the ones the blend puts
     # in place, of which a shared lower mantle leaves one for every phase
@@ -278,7 +283,7 @@ def material_viscosity(
                 material_laws[material]["mechanisms"],
                 prms.def_mech_tags,
                 eta_bounds,
-                yield_criterion,
+                yield_tag,
                 eta_material,
             )
             for material in prms.materials
@@ -293,8 +298,8 @@ def material_viscosity(
         "sharp",
     )
 
-    # The diagnostic reports the deviatoric stress in the units of the rheology, that
-    # is, at the viscosity made dimensionless by `viscosity_scale`
+    # The diagnostic reports the deviatoric stress of the viscous branch, the one the
+    # yield criterion clips, at the viscosity made dimensionless by `viscosity_scale`
     tau_ii = tensor_second_invariant(
         deviatoric_stress(
             eta_viscous_effective_material / prms.viscosity_scale, epsilon_dot

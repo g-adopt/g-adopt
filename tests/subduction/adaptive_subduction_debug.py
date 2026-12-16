@@ -20,9 +20,10 @@ The footprint is stated in four measures: the resident set of each rank, the hea
 process holds, the pages the kernel keeps for it by what backs them, and the files those
 pages are the memory of. They answer different questions. A resident set that grows while
 the bytes in use stay flat states an arena the allocator cannot shrink rather than
-anything the application keeps, the trim states how much of that arena it can give back at
-all, the pages state what was never the allocator's to hold, and the files state which
-mapping holds it, down to a segment of shared memory that an unlinked file leaves behind.
+anything the application keeps; the footprint either side of the trim states how much of
+that arena it can give back at all; the pages state what was never the allocator's to
+hold; and the files state which mapping holds it, down to a segment of shared memory
+that an unlinked file leaves behind.
 """
 
 import ctypes
@@ -75,8 +76,8 @@ class AdaptiveSubductionDebug(AdaptiveSubduction):
 
         The pages are gathered a second time, over the ranks and after the trim, because
         the resident figure a footprint states is a mean while the pages of one rank are
-        not, and a mean cannot be subtracted from anything else: the two are stated at the
-        same three ranks so that what a rank holds adds up to what it was charged for.
+        not, and a mean cannot be subtracted from anything else: the two are reduced over
+        the same ranks, so what a rank holds adds up to what it was charged for.
         The files those pages are the memory of are then read on the root and diffed
         against the previous remesh, which names the mapping that grew rather than
         leaving it to a subtraction, and `write_segments` records the whole of them for a
@@ -132,7 +133,7 @@ class AdaptiveSubductionDebug(AdaptiveSubduction):
         # every rank reads the PETSc table, which the root keeps: the view is collective,
         # and a rank that skipped it would leave the others waiting in it
         census = object_census() if self.comm.rank <= 1 else None
-        objects = petsc_census()
+        objects = petsc_census(self.comm)
 
         # `log` writes on the root alone, so the second rank reports through it
         report = None
@@ -386,26 +387,6 @@ def _growth(grown: list[tuple[str, int]]) -> str:
     return f" (grew {shown})"
 
 
-def _holder_path(owner: object, node: object) -> str:
-    """Names how `owner` holds `node`, resolving an identifier key.
-
-    Args:
-      owner:
-        The object that holds `node`
-      node:
-        The object held
-
-    Returns:
-      The attribute, key, or index `owner` holds `node` by
-    """
-    if isinstance(owner, dict):
-        for key, value in owner.items():
-            if value is node:
-                return f"dict[{_describe_key(key)}]"
-
-    return _reference_path(owner, node)
-
-
 def _live_objects(text: str) -> Counter[str]:
     """Reads the object table of a PETSc log view as the objects alive, by class.
 
@@ -472,13 +453,28 @@ def _owned_objects(nodes: list[object], depth: int = 3) -> set[int]:
     return owned
 
 
-def _reference_path(owner: object, target: object) -> str:
-    """Names the way `owner` reaches `target`, as a type and an attribute path."""
+def _reference_path(
+    owner: object, target: object, *, describe_keys: bool = False
+) -> str:
+    """Names the way `owner` reaches `target`, as a type and an attribute path.
+
+    Args:
+      owner:
+        The object that holds `target`
+      target:
+        The object held
+      describe_keys:
+        Whether a key of a mapping is resolved as the identifier of an object, which the
+        registry of attribute owners needs and a mapping of names does not
+
+    Returns:
+      The type of `owner`, then the attribute, key, or index it holds `target` by
+    """
     path = ""
     if isinstance(owner, dict):
         for key, value in owner.items():
             if value is target:
-                path = f"[{key!r}]"
+                path = f"[{_describe_key(key) if describe_keys else key!r}]"
                 break
     elif isinstance(owner, (list, tuple)):
         for index, value in enumerate(owner):
@@ -661,7 +657,7 @@ def object_census() -> Counter[str]:
     return census
 
 
-def petsc_census() -> Counter[str] | None:
+def petsc_census(comm: MPI.Comm) -> Counter[str] | None:
     """Counts the PETSc objects alive, by class, as the object table of the log states.
 
     PETSc creates the matrices, vectors, index sets, and neighbourhood graphs of an
@@ -674,6 +670,10 @@ def petsc_census() -> Counter[str] | None:
     the others waiting in it. The table itself states process 0 alone, so the other ranks
     state theirs to the null device.
 
+    Args:
+      comm:
+        The communicator the ranks report over
+
     Returns:
       The live objects of each class on process 0, or `None` where PETSc logging is not
       active or the rank states no table
@@ -681,7 +681,7 @@ def petsc_census() -> Counter[str] | None:
     if not PETSc.Log().isActive():
         return None
 
-    shown = MPI.COMM_WORLD.rank == 0
+    shown = comm.rank == 0
     if shown:
         handle, path = tempfile.mkstemp(suffix=".txt", prefix="petsc_log_")
         os.close(handle)
@@ -1005,15 +1005,13 @@ def retained_by(target: object, depth: int = 8, shown: int = 8) -> list[str]:
         else:
             rank = 0
         sized = len(referrer) if hasattr(referrer, "__len__") else 0
-        ranked.append(
-            (rank, sized, f"{type(owner).__name__}: {_holder_path(owner, node)}")
-        )
+        ranked.append((rank, sized, _reference_path(owner, node, describe_keys=True)))
 
     if not ranked:
         return [f"  {chain[-1]} has no referrer left"]
 
     return [
-        f"  {chain[-1]} <- {path}  ({size} entries)"
+        f"  {chain[-1]} <- {path}  ({size} {'entry' if size == 1 else 'entries'})"
         for _, size, path in sorted(ranked)[:shown]
     ]
 
@@ -1054,7 +1052,10 @@ def retained_fields(topologies: list[object], shown: int = 12) -> list[str]:
         fields[f"{name} ({_element_name(space.ufl_element())})"] += 1
 
     named = ", ".join(f"{name} x{count}" for name, count in fields.most_common(shown))
-    return [f"  Retained fields: {named}", f"  Retained spaces: {len(spaces)}"]
+    return [
+        f"  Retained fields: {named if named else 'none'}",
+        f"  Retained spaces: {len(spaces)}",
+    ]
 
 
 def retention_chain(target: object, depth: int = 8) -> list[str]:
