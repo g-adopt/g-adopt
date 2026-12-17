@@ -102,7 +102,7 @@ materials = (
 # Physical parameters
 rho = {
     "mantle": 3.37e3,
-    "weak layer": 3.3e3,
+    "weak layer": 3.1e3,
     "upper crust": 2.8e3,
     "lower crust": 3e3,
     "lithosphere": 3.34e3,
@@ -216,7 +216,7 @@ eta_bounds = {"minimum": 1e18, "maximum": 1e25}
 # criterion never reaches, while yielding, wherever it happens, reads the law of the
 # phase that yields
 plastic_deformation_params = {
-    "mantle": {"surf_strength": 2e6, "max_strength": 1e10, "friction_coeff": 0.25},
+    "mantle": {"surf_strength": 2e6, "max_strength": 1e10, "friction_coeff": 0.3},
     "weak layer": {"surf_strength": 2e6, "max_strength": 1e10, "friction_coeff": 0.015},
     "upper crust": {"surf_strength": 2e7, "max_strength": 1e10, "friction_coeff": 0.1},
     "lower crust": {"surf_strength": 2e7, "max_strength": 1e10, "friction_coeff": 0.1},
