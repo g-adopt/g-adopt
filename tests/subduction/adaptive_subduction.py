@@ -294,18 +294,24 @@ class AdaptiveSubduction(AdaptiveSimulation):
             }
 
         if prms.free_surface:
-            # The water above the plate enters the free-surface condition as the
+            # The medium above the surface enters the free-surface condition as the
             # buoyancy of its density contrast in dimensionless units, and as the
-            # contrast itself in dimensional ones. A prescribed normal velocity states
-            # no nullspace, the surface being held in place
-            surface = (
-                {"RaFS": prms.Ra * prms.BFS}
+            # contrast itself in dimensional ones. The phase that reaches the surface
+            # states that medium, so the ocean loads the plates it covers while the
+            # continent stands in air, which makes the buoyancy a field along the
+            # surface rather than one exterior density. A prescribed normal velocity
+            # states no nullspace, the surface being held in place
+            surface_buoyancy = (
+                [prms.Ra * prms.BFS[material] for material in prms.materials]
                 if prms.dimensionless
-                else {"delta_rho_fs": prms.rho["mantle"] - prms.rho_water}
+                else [prms.delta_rho_fs[material] for material in prms.materials]
             )
+            surface_buoyancy_name = "RaFS" if prms.dimensionless else "delta_rho_fs"
             stokes_bcs[self.boundary.top] = {
                 "free_surface": {
-                    **surface,
+                    surface_buoyancy_name: material_field(
+                        self.psi, surface_buoyancy, interface="arithmetic"
+                    ),
                     "exact_normal": True,
                     "auto_volume_multiplier": True,
                 }

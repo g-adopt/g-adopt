@@ -109,6 +109,20 @@ rho = {
 }
 if free_surface:
     rho_water = 1e3
+    rho_air = 0.0
+    # The density of the medium above the free surface, per phase: the surface feels
+    # whatever stands over it, so a phase states the water it sits under or the air it
+    # stands in. The ocean covers the plates and the continent stands in air, while a
+    # phase that never reaches the surface states either one, since no point of the
+    # surface reads it. Stating `rho_water` for every phase states one exterior density,
+    # which is what a single contrast for the whole surface states
+    outside_density = {
+        "mantle": rho_water,
+        "weak layer": rho_water,
+        "upper crust": rho_air,
+        "lower crust": rho_air,
+        "lithosphere": rho_air,
+    }
 alpha = 3e-5
 kappa = 6e-7
 cp = 1.2e3
@@ -152,9 +166,17 @@ if dimensionless:
     }
 
     if free_surface:
-        BFS = buoyancy_number(rho["mantle"] - rho_water)
+        BFS = {
+            material: buoyancy_number(rho["mantle"] - outside_density[material])
+            for material in materials
+        }
 else:
     delta_rho = {material: rho[material] - rho["mantle"] for material in materials}
+    if free_surface:
+        delta_rho_fs = {
+            material: rho["mantle"] - outside_density[material]
+            for material in materials
+        }
 
 # Temporal parameters
 time_scale = reference_time if dimensionless else 1.0

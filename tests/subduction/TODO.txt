@@ -1,4 +1,3 @@
-- Outside density as a material field
 - Ramp the continental thermal structure from the trench
 - Pressure as a function of materials in the column
 - Convergence of Newton partition in the strain-rate balance
