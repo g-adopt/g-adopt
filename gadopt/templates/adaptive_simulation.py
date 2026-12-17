@@ -20,7 +20,7 @@ from mpi4py import MPI
 from ufl.core.expr import Expr
 from ufl.indexed import Indexed
 
-from .utility import function_name, log
+from ..utility import function_name, log
 
 __all__ = ["AdaptiveSimulation", "CheckpointState"]
 

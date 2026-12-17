@@ -27,7 +27,8 @@ import numpy as np
 from mpi4py import MPI
 from ufl.core.expr import Expr
 
-from gadopt import AdaptiveSimulation, GeodynamicalDiagnostics
+from gadopt import GeodynamicalDiagnostics
+from gadopt.templates import AdaptiveSimulation
 
 # isort: off
 import parameters as prms

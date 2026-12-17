@@ -4,6 +4,7 @@ from time import perf_counter
 from mpi4py import MPI
 
 from gadopt import *
+from gadopt.templates import AdaptiveSimulation
 
 # isort: off
 import parameters as prms

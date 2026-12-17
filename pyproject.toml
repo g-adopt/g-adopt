@@ -29,7 +29,7 @@ optimisation = ["pyroltrilinos"]
 gplates = ["gtrack", "pygplates"]
 
 [tool.setuptools]
-packages = ["gadopt", "gadopt.gplates", "gadopt.demos"]
+packages = ["gadopt", "gadopt.gplates", "gadopt.demos", "gadopt.templates"]
 package-dir = { "gadopt.demos" = "demos" }
 
 [tool.setuptools_scm]

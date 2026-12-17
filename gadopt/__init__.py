@@ -1,6 +1,5 @@
 from firedrake import *
 
-from .adaptive_simulation import *
 from .approximations import (
     AnelasticLiquidApproximation,
     BoussinesqApproximation,
