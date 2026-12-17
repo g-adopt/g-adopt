@@ -11,6 +11,7 @@ import parameters as prms
 from diagnostics import SubductionDiagnostics
 from field_initialisation import initial_level_sets, initial_temperature
 from material_properties import material_heat_production, material_viscosity
+from rheology import report_partition
 from utility import generate_mesh
 # isort: on
 
@@ -27,6 +28,7 @@ class AdaptiveSubduction(AdaptiveSimulation):
     # report against starts before the first `set_up` builds the solvers
     _diagnostics = None
     _setup_started = None
+    _partitions = None
 
     def _picard_solve(self) -> None:
         """Warms the initial Stokes solve up with lagged Picard iterations.
@@ -92,8 +94,10 @@ class AdaptiveSubduction(AdaptiveSimulation):
 
         The frame, and what each of its two lines reports, is stated by
         `diagnostics.SubductionDiagnostics.record`, which this method hands the rank's
-        logger. Nothing is returned, so the base class tracks no measure of the change
-        and never freezes adaptation near a steady state.
+        logger, and the partition of the strain rate warns of the nodes it left
+        unsettled through `rheology.report_partition`. Nothing is returned, so the base
+        class tracks no measure of the change and never freezes adaptation near a steady
+        state.
 
         Args:
           initial:
@@ -103,6 +107,8 @@ class AdaptiveSubduction(AdaptiveSimulation):
         """
         for line in self._diagnostics.record(initial=initial):
             log(line)
+
+        report_partition(self._partitions)
 
     def initialise(self) -> None:
         # The first frame reports the setup and the initial solve as one span of wall
@@ -191,7 +197,12 @@ class AdaptiveSubduction(AdaptiveSimulation):
         # of a phase share, and the Picard warm-up of the initial solve is what covers
         # the velocity of zero it starts from, where every node sits at the floor of the
         # strain rate and globalises less easily
-        mu_material, rheol_expr = material_viscosity(u, self.T, self.psi)
+        # The mask of every partition, which `report_partition` measures once the step
+        # that used it states it
+        self._partitions = {}
+        mu_material, rheol_expr = material_viscosity(
+            u, self.T, self.psi, settled=self._partitions
+        )
         for field_name, expr in rheol_expr.items():
             space = W_DG0 if field_name in prms.discrete_fields else W
             field = Function(space, name=field_name)

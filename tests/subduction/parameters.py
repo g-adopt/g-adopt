@@ -191,6 +191,11 @@ plastic_deformation = True
 # node in a handful of iterations
 partition_tolerance = 1e-5  # Change of the log stress that settles a node
 partition_iterations = 8  # Newton iterations the partition unrolls
+# Whether every step states the share of the domain a partition left unsettled. The
+# tolerance settles a node and the budget stops the iteration regardless, so a node the
+# budget exhausts carries the viscosity of the iterate it reached: this states how much
+# of the domain such a node covers, and logs nothing where every node settles
+partition_check = True
 # Warm-up of the initial solves, which start from a velocity of zero where the creep
 # laws hold the viscosity at its cap. The first solve takes `reference_viscosity` and
 # the ones that follow take the viscosity the previous iterate implies, which leaves

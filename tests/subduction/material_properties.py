@@ -183,7 +183,10 @@ def material_heat_production(mesh: fd.MeshGeometry, psi: list[fd.Function]) -> E
 
 
 def material_viscosity(
-    u: fd.Function, T: fd.Function, psi: list[fd.Function]
+    u: fd.Function,
+    T: fd.Function,
+    psi: list[fd.Function],
+    settled: dict[tuple[str, str], Expr] | None = None,
 ) -> tuple[Expr, dict[str, Expr]]:
     """Evaluates the viscosity and the rheological fields of each material phase.
 
@@ -201,6 +204,10 @@ def material_viscosity(
         The temperature, in the units the model integrates
       psi:
         The level-set fields, one per material phase excluding the background phase
+      settled:
+        A dictionary a caller states to receive the mask of the partition of every phase,
+        keyed by mantle and material, which `rheology.report_partition` measures; a phase
+        of a single mechanism states no partition and so no entry
 
     Returns:
       The dimensionless viscosity and the dictionary of rheological fields
@@ -228,7 +235,12 @@ def material_viscosity(
     eta_bounds = _material_bounds(psi)
 
     eta_viscous = viscosity_strain_rate_balance(
-        epsilon_dot_sec_inv, lith_pres, T_full, prms.viscous_creep_params, eta_bounds
+        epsilon_dot_sec_inv,
+        lith_pres,
+        T_full,
+        prms.viscous_creep_params,
+        eta_bounds,
+        settled=settled,
     )
 
     # The effective viscosity of each phase, its upper and lower mantle entries blended

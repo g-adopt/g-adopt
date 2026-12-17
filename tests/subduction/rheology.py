@@ -6,7 +6,9 @@ second invariant: `deviatoric_stress` states the relation, `plastic_deformation`
 it at the yield strength, and `yielding` compares the two. The creep law of a
 mechanism, `strain_rate = A tau^n exp(-(E + p V) / (R T))`, enters as the viscosity
 `viscous_creep` builds from it and as the balance `_newton_partition` solves in logs,
-both of them dividing by the strain rate the mechanism carries.
+both of them dividing by the strain rate the mechanism carries. The mask that balance
+leaves records, at every node, whether the tolerance or the budget ended the iteration,
+which `unsettled_partitions` measures and `report_partition` warns from.
 """
 
 from collections.abc import Iterable, Sequence
@@ -16,6 +18,10 @@ import firedrake as fd
 import numpy as np
 from scipy.constants import R
 from ufl.core.expr import Expr
+from ufl.domain import extract_unique_domain
+
+from gadopt import log
+from gadopt.utility import WARNING
 
 # isort: off
 import parameters as prms
@@ -113,6 +119,7 @@ def _mechanism_viscosities(
     pressure: Expr,
     temperature: Expr,
     bounds: dict[str, float | Expr],
+    settled: list[Expr] | None = None,
 ) -> dict[str, Expr]:
     """Evaluates the viscosity of every creep mechanism of a phase.
 
@@ -133,6 +140,9 @@ def _mechanism_viscosities(
         The absolute temperature they creep at
       bounds:
         The wide `minimum` and `maximum` each mechanism is clipped to
+      settled:
+        A list this appends the mask of the partition to, where the phase states one,
+        leaving it empty for a phase of a single mechanism
 
     Returns:
       The viscosity of every mechanism, at the stress it creeps at
@@ -152,6 +162,7 @@ def _mechanism_viscosities(
             bounds,
             iterations=prms.partition_iterations,
             tolerance=prms.partition_tolerance,
+            settled=settled,
         )
 
     # A phase of one mechanism partitions into nothing, so its creep law states the
@@ -208,6 +219,7 @@ def _newton_partition(
     bounds: dict[str, float | Expr],
     iterations: int | None = None,
     tolerance: float | None = None,
+    settled: list[Expr] | None = None,
 ) -> dict[str, Expr]:
     """Solves the partition of the mechanisms from the stress they share.
 
@@ -236,6 +248,10 @@ def _newton_partition(
       tolerance:
         The change of the log stress that settles a node, defaulting to
         `parameters.partition_tolerance`
+      settled:
+        A list the caller states to receive the mask of the partition: one where a
+        node's change fell to `tolerance` at some iteration, and zero where the last one
+        still moved it
 
     Returns:
       The viscosity of every mechanism, at the stress it creeps at
@@ -326,12 +342,18 @@ def _newton_partition(
         # The band is wide enough never to bind, its purpose being to keep a diverging
         # node at a stress the creep laws can still represent
         updated = clip_expression(updated, minimum=-20.0, maximum=80.0)
-        settled = abs(updated - log_tau) <= tolerance
+        is_settled = abs(updated - log_tau) <= tolerance
         if settled_nodes is None:
-            settled_nodes = fd.conditional(settled, 1.0, 0.0)
+            settled_nodes = fd.conditional(is_settled, 1.0, 0.0)
         else:
-            settled_nodes = fd.conditional(settled, 1.0, settled_nodes)
+            settled_nodes = fd.conditional(is_settled, 1.0, settled_nodes)
         log_tau = fd.conditional(settled_nodes > 0.5, log_tau, updated)
+
+    # The mask states one where a node's change fell to the tolerance at some iteration
+    # and zero where the last one still moved it, so a node the budget exhausted reads as
+    # unsettled. A budget of no iteration states no mask, having settled no node
+    if settled is not None and settled_nodes is not None:
+        settled.append(settled_nodes)
 
     # The viscosity of a mechanism at the shared stress, that is the inverse of the
     # relation `deviatoric_stress` states, taken in logs
@@ -509,6 +531,38 @@ def plastic_deformation(
     return viscosity
 
 
+def report_partition(settled: dict[tuple[str, str], Expr]) -> None:
+    """Warns where a partition left nodes of the domain unsettled.
+
+    The tolerance `parameters.partition_tolerance` states when a node stops being
+    updated, and `parameters.partition_iterations` decides how many iterations it may
+    take, so a node the budget exhausts carries the viscosity of the iterate it reached
+    rather than of the root. A partition that settles every node states nothing, the mask
+    then reading one everywhere, and so states nothing where no phase holds one.
+
+    The measure samples the quadrature points of `unsettled_partitions`, which are not
+    the ones a solve chooses, so a share of zero states that the partition settled at the
+    points read rather than at every point of the domain. It reads the state the fields
+    hold, so a caller runs it once the step that used the masks has stated them, and
+    `parameters.partition_check` states whether a run checks its partitions at all.
+
+    Args:
+      settled:
+        The mask of every partition, keyed by mantle and material, as
+        `viscosity_strain_rate_balance` filled it
+    """
+    if not prms.partition_check or not settled:
+        return
+
+    for (mantle, material), share in unsettled_partitions(settled).items():
+        if share > 0.0:
+            log(
+                f"Partition of the {mantle} mantle in {material}: "
+                f"{share:.3%} of the domain unsettled",
+                level=WARNING,
+            )
+
+
 def shared_creep_laws(mantle_params: dict[str, dict]) -> bool:
     """States whether a mantle states one set of creep laws for every material.
 
@@ -566,6 +620,46 @@ def strain_rate_invariant(strain_rate: Expr) -> Expr:
     return tensor_second_invariant(strain_rate, 1e-25 * prms.time_scale)
 
 
+def unsettled_partitions(
+    settled: dict[tuple[str, str], Expr], degree: int = 4
+) -> dict[tuple[str, str], float]:
+    """States the share of the domain each partition left short of every node settling.
+
+    The mask of a partition states one where a node's change of log stress fell to
+    `parameters.partition_tolerance` at some iteration and zero where the budget
+    `parameters.partition_iterations` ran out first, so a node the budget left moving
+    carries the stress it reached rather than the root. This states how much of the
+    domain such a node covers, which is the figure a warning rests on: a partition that
+    settles every node states zero, and nothing need be said.
+
+    The mask is an expression of the fields a solve reads, so this measures the state the
+    fields hold when it runs, at the quadrature points of `degree` rather than at the ones
+    a solve chooses. A mantle that states one set of laws states one partition for every
+    phase, which is measured once and stated for each phase that reads it.
+
+    Args:
+      settled:
+        The mask of every partition, keyed by mantle and material
+      degree:
+        The quadrature degree the share is measured at
+
+    Returns:
+      The share of the domain left unsettled, keyed as `settled` is
+    """
+    measured: dict[int, float] = {}
+    shares: dict[tuple[str, str], float] = {}
+    for key, mask in settled.items():
+        if id(mask) not in measured:
+            mesh = extract_unique_domain(mask)
+            unsettled = fd.assemble((1.0 - mask) * fd.dx(domain=mesh, degree=degree))
+            domain = fd.assemble(fd.Constant(1.0) * fd.dx(domain=mesh))
+            measured[id(mask)] = float(unsettled / domain)
+
+        shares[key] = measured[id(mask)]
+
+    return shares
+
+
 def viscosity_strain_rate_balance(
     strain_rate_sec_inv: Expr,
     pressure: Expr,
@@ -575,6 +669,7 @@ def viscosity_strain_rate_balance(
     ],
     bounds: dict[str, float | Expr],
     materials: Sequence[str] | None = None,
+    settled: dict[tuple[str, str], Expr] | None = None,
 ) -> dict[str, dict[str, dict[str, Expr]]]:
     """Evaluates the viscosity of every creep mechanism of every material phase.
 
@@ -604,6 +699,12 @@ def viscosity_strain_rate_balance(
         The `minimum` and `maximum` the effective viscosity is clipped to
       materials:
         The materials to evaluate, defaulting to those `parameters` requests
+      settled:
+        A dictionary a caller states to receive the mask of the partition of every phase,
+        keyed by mantle and material: one where a node's change of log stress fell to
+        `parameters.partition_tolerance` and zero where the budget
+        `parameters.partition_iterations` ran out first. A phase of a single mechanism
+        states no partition and so no entry
 
     Returns:
       The `mechanisms` of every phase and its `effective` viscosity, keyed by mantle and
@@ -627,8 +728,14 @@ def viscosity_strain_rate_balance(
             # One set of laws stands for every material, so they are evaluated once and
             # each material states the entry: the level sets do not enter the laws, and
             # the viscosity carries one copy of them rather than one per material
+            masks: list[Expr] = []
             mechanisms = _mechanism_viscosities(
-                mantle_params, strain_rate_sec_inv, pressure, temperature, bounds_wide
+                mantle_params,
+                strain_rate_sec_inv,
+                pressure,
+                temperature,
+                bounds_wide,
+                settled=masks,
             )
             entry = {
                 "mechanisms": mechanisms,
@@ -637,22 +744,29 @@ def viscosity_strain_rate_balance(
             # Each material states the entry the shared laws were evaluated into, its
             # own dictionary holding the one expression
             viscosity[mantle] = {material: dict(entry) for material in materials}
+            if settled is not None and masks:
+                # One set of laws states one partition, which every material reads
+                settled.update({(mantle, material): masks[0] for material in materials})
             continue
 
         material_params = _named_creep_laws(mantle, mantle_params, materials)
         viscosity[mantle] = {}
         for material in materials:
+            masks: list[Expr] = []
             mechanisms = _mechanism_viscosities(
                 material_params[material],
                 strain_rate_sec_inv,
                 pressure,
                 temperature,
                 bounds_wide,
+                settled=masks,
             )
             viscosity[mantle][material] = {
                 "mechanisms": mechanisms,
                 "effective": effective_viscosity(mechanisms.values(), bounds),
             }
+            if settled is not None and masks:
+                settled[(mantle, material)] = masks[0]
 
     return viscosity
 
