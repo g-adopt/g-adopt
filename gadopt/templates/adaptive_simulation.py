@@ -134,11 +134,16 @@ class AdaptiveSimulation(abc.ABC):
             Initial time step, also the time-step `Constant` handed to the subclass's
             solvers through the `time_step` attribute.
           adapt_calls:
-            Number of times the mesh is adapted, with fields interpolated between calls,
-            whenever `adapt_mesh` is invoked; an initial loop adapts once regardless.
+            Number of adapt calls one invocation of `adapt_mesh` performs, with the
+            fields interpolated onto each new mesh before the next call. An initial loop
+            performs the first call alone, whatever this states, since `initialise`
+            re-runs after it. 0 performs no call, so the initial loops and `run` alike
+            leave the simulation on the mesh it was given, or on the one a restart
+            loaded.
           initial_adapt_loops:
             Number of mesh-adaptivity loops performed on the initial fields, with
-            `initialise` re-run between loops.
+            `initialise` re-run between loops; 0 skips them, leaving the initial fields
+            on the mesh the constructor was given, as a restart states.
           iterations:
             Number of time steps between mesh adaptations, i.e. the iteration budget of
             `time_loop`, which a restart shortens for the block it opens.
@@ -727,7 +732,7 @@ class AdaptiveSimulation(abc.ABC):
         elif steady_state is not None:  # The simulation stops if a condition is met
             self.exit_loop = steady_state
         else:
-            raise ValueError("One of `steady_state` or `time_end` must be provided.")
+            raise ValueError("one of `steady_state` or `time_end` must be provided.")
 
         self.exit_status = False
         while True:  # Mesh adaptivity loop
@@ -776,12 +781,13 @@ class AdaptiveSimulation(abc.ABC):
         `update_timestep` method advances the time step, which `time_loop` calls before
         the solves when present.
 
-        When called with `initial=False`, i.e. after mesh adaptation, this method must
-        read the current state from `fields`, whose entries hold the fields interpolated
-        onto the new mesh, but for the derived fields the adaptation leaves alone, and
-        must then clear the dictionary and register the fields anew: `transfer_state`
-        performs that read for the functions it is given, and `update_field` fills a
-        derived field from the expression it was registered with.
+        When called with `initial=False`, i.e. within `run`, once the mesh has been
+        adapted, this method must read the current state from `fields`: an entry holds
+        the field interpolated onto the new mesh, but for the derived fields the
+        adaptation leaves alone. It must then clear the dictionary and register the
+        fields anew. `transfer_state` performs that read for the functions it is given,
+        and `update_field` fills a derived field from the expression it was registered
+        with.
 
         Objects that cache their per-step results, e.g. `GeodynamicalDiagnostics`, hold
         the fields the cached results were read from, so this method must build them
@@ -811,8 +817,11 @@ class AdaptiveSimulation(abc.ABC):
         """
 
         def due(event: str) -> bool:
-            # Whether a checkpoint or output is due, from the step count for an int
-            # frequency and from the simulation time for a float one
+            """States whether a checkpoint or output is due at the current step.
+
+            An int frequency counts time steps, and a float one spans simulation time,
+            which the runtime type of the frequency decides.
+            """
             frequency = self._event_frequency(event)
             if isinstance(frequency, int):
                 return self.step % frequency == 0
@@ -900,9 +909,10 @@ class AdaptiveSimulation(abc.ABC):
     def write_checkpoint(self, initial: bool = False) -> None:
         """Checkpoints the mesh and all solution fields to an HDF5 file.
 
-        Each entry of `solutions` is stored under its name. Subclasses choose the
-        granularity: a mixed function is checkpointed as a single entry, and scalar
-        fields as individual ones. The state `checkpoint_state` returns goes in
+        Each entry of `solutions` is stored whole under its name, whatever the shape of
+        its values: a mixed function, a vector field, and a tensor field are each one
+        entry, and a subclass states a solution as several entries only where it wants
+        them read back separately. The state `checkpoint_state` returns goes in
         attributes of the file, prefixed `gadopt_state_`, since a restart needs it and
         the mesh and the solutions do not carry it: the base states the clock, the time
         step, and the step, and the objects it holds that conform to `CheckpointState`
