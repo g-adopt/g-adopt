@@ -27,13 +27,12 @@ that an unlinked file leaves behind.
 
 The timeline states what the census cannot: one row per time step of the footprint the
 ranks hold now, since the high-water mark a frame reports never falls and so states no
-growth until a run passes its heaviest mesh. The job states the switches that shape a
-run, so that the timeline of one variant reads against another's. `MEMORY_PROBE_STEPS`
-writes the rows, `MEMORY_PROBE_IO=0` leaves out the checkpoint, the output, and the
-figure, and `MEMORY_PROBE_TRIM=1` returns the heap to the system at the end of every
-step. A growth the `io` run states and the `noio` run does not is the writing's, one
-that both state is the solving's, and one the `trim` run does not state is a page the
-allocator kept.
+growth until a run passes its heaviest mesh. It is written unless `MEMORY_PROBE_STEPS=0`
+says otherwise, and the job states the rest: `MEMORY_PROBE_IO=0` leaves out the
+checkpoint, the output, and the figure, and `MEMORY_PROBE_TRIM=0` withholds the heap the
+probe returns at the end of every step. A growth the `io` run states and the `noio` run
+does not is the writing's, one both state is the solving's, and one `notrim` states and
+`io` does not is a page the allocator kept.
 """
 
 import ctypes
@@ -62,9 +61,9 @@ from diagnostics import resident_memory
 
 
 # What this run states, which the job that submits it sets
-TIMELINE_ENABLED = os.environ.get("MEMORY_PROBE_STEPS", "0") == "1"
+TIMELINE_ENABLED = os.environ.get("MEMORY_PROBE_STEPS", "1") == "1"
 WRITES_ENABLED = os.environ.get("MEMORY_PROBE_IO", "1") == "1"
-TRIM_ENABLED = os.environ.get("MEMORY_PROBE_TRIM", "0") == "1"
+TRIM_ENABLED = os.environ.get("MEMORY_PROBE_TRIM", "1") == "1"
 VARIANT = os.environ.get("MEMORY_PROBE_VARIANT", "run")
 
 TIMELINE_COLUMNS = (
@@ -76,14 +75,19 @@ TIMELINE_COLUMNS = (
     "rss_mean",
     "rss_heaviest",
     "peak_heaviest",
-    "heap_in_use",
-    "heap_free",
-    "pages_anonymous",
-    "pages_tables",
-    "pages_files",
+    "root_heap_in_use",
+    "root_heap_free",
+    "root_pages_anonymous",
+    "root_pages_tables",
+    "root_pages_files",
+    "root_vmas",
 )
 """What a row states, in the order it writes it: the variant, the step count, the model
-time in Myr, the wall time of the step in seconds, then figures in GB."""
+time in Myr, and the wall time of the step in seconds; then the resident set of the
+lightest rank, the mean over the ranks, and the heaviest, with the high-water mark of
+the heaviest; then what the writing rank reads for itself, which is its own figure
+rather than the heaviest rank's: the heap in use and free, the pages by what backs
+them, and the mappings the kernel holds for it. The figures are in GB but the count."""
 
 
 class AdaptiveSubductionDebug(AdaptiveSubduction):
@@ -320,18 +324,27 @@ class AdaptiveSubductionDebug(AdaptiveSubduction):
             super().plot_diagnostics()
 
     def record_measure(self) -> None:
-        """Adds the step to the timeline, then returns what it freed to the system.
+        """Adds the step to the timeline, then returns the freed pages to the system.
 
         A row states the footprint the ranks hold now, which the frame cannot: the mark
         it reports never falls, so it states what a rank once held. The row is written
-        before the trim, so the next one states what the trim returned. Every rank
-        joins the reductions and the root alone writes, so a job of a hundred ranks
-        appends one line per step rather than a hundred of them.
+        before the trim, so each row states what its step left rather than what the trim
+        that followed it returned, which is what the previous rows were read as.
         """
-        super().record_measure()
-        if not TIMELINE_ENABLED:
-            return
+        if TIMELINE_ENABLED:
+            self._write_row()
 
+        super().record_measure()
+
+        if TRIM_ENABLED:
+            trim_heap()
+
+    def _write_row(self) -> None:
+        """Appends one row, the reductions of which every rank joins.
+
+        The root alone writes it, so a job of a hundred ranks appends one line per step
+        rather than a hundred of them.
+        """
         now = perf_counter()
         wall = now - getattr(self, "_timeline_clock", now)
         self._timeline_clock = now
@@ -363,12 +376,10 @@ class AdaptiveSubductionDebug(AdaptiveSubduction):
             _figure(None if backed is None else backed.anonymous),
             _figure(None if backed is None else backed.page_tables),
             _figure(None if backed is None else backed.files),
+            _figure(vma_count(), places=0),
         )
         if self.comm.rank == 0:
             write_row(row)
-
-        if TRIM_ENABLED:
-            trim_heap()
 
     def write_checkpoint(self, initial: bool = False) -> None:
         """Writes a checkpoint, unless this run states the `noio` variant."""
@@ -1013,6 +1024,23 @@ def _figure(value: float | None, places: int = 4) -> str:
       The figure at those decimals, or an empty field
     """
     return "" if value is None else f"{value:.{places}f}"
+
+
+def vma_count() -> int | None:
+    """Counts the mappings the kernel holds for this process.
+
+    Page tables grow with the address space a process touches rather than with the bytes
+    it holds, so the count of mappings, beside them, states whether a footprint that
+    grows arrived as new mappings or as pages inside the ones it already held.
+
+    Returns:
+      The number of mappings, or None where the kernel states none
+    """
+    try:
+        with open("/proc/self/maps") as mappings:
+            return sum(1 for _ in mappings)
+    except OSError:
+        return None
 
 
 def write_row(row: Sequence[str]) -> None:

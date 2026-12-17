@@ -55,28 +55,16 @@ checkpoints, `output_frequency` being the knob.
   iterative solver with a preconditioner built for the viscosity contrast buys both back.
 - Memory, the figure a frame reports — the sum of the per-rank `ru_maxrss` high-water
   marks, which cannot fall, so each remesh that redistributes the work lifts it for good,
-  and which runs above the footprint the ranks hold at once: 85.2 against the 68.2 GB PBS
-  reports over the 0.5 Myr of `memory/`, 201.7 against 162.4 GB over the 21.6 Myr of
-  `continent/`. Neither states a step that raised the heaviest rank above what it already
-  held: `memory/` holds 1.4 GB/rank over all 98 steps at 132k cells, and `continent/`
-  climbs from 2.0 to 2.9 GB/rank as the count rises to 210k and then holds 2.9 as it falls
-  back to 156k.
-- Memory, the arena — the census `memory/` writes at its one remesh reads 1.16 GB/rank
-  before the trim and 0.81 after it, below the 1.4 GB/rank peak the setup set: 0.37 GB of
-  the 0.81 GB heap is free after the collection, and the trim returns 0.35 GB of
-  anonymous pages, which is what a block holds when its growth does not reach the peak.
-  The census of the long run stands: no Python or PETSc object grows, and a remesh
-  strands one retired mesh, which is replaced rather than added to. The probe writes
-  `steps/timeline.csv`, a row per step of the footprint the ranks hold at that moment, and
-  `memory/job.sh` submits the `io`, `noio`, and `trim` variants over four blocks, so a run
-  states a per-step slope at four decimals and says whether the writing or the arena holds
-  it: a slope the three share is the solving's, one the `io` run alone states is the
-  writing's, and one the `trim` run flattens is the allocator's to give back.
+  and which runs above the footprint the ranks hold at once: 201.7 GB against the 162.4
+  PBS reports over the 21.6 Myr of `continent/`, and 209 against the 116 GB the ranks hold
+  at the last remesh of `memory/io`. Neither states a step that raised the heaviest rank
+  above what it already held: `memory/` climbs from 1.67 to 2.01 GB/rank as the count
+  rises to 205k cells and stays at 2.01 where the count falls back to 172k, and
+  `continent/` climbs from 2.0 to 2.9 GB/rank as the count rises to 210k and then holds
+  2.9 as it falls back to 156k.
 
 ## Open
 
-- Outside density as a material field — water over the incoming plate and air over the
-  overriding continent, which a single water density cannot state.
 - Continent not reaching the boundary — `overriding_plate_margin` ends the crustal and
   lithospheric boxes short of the right boundary, and the geotherm reaches the ocean over
   `overriding_plate_taper_width` at that edge, but the run states a margin of zero, so
@@ -263,6 +251,41 @@ entries below keep only what decides whether a finding can be reopened.
   6 km of relief. `auto_volume_multiplier` holds the volume the equation is solved
   against, so the deflection is a shape rather than a drift. What reopens it is a
   deflection the multiplier cannot absorb.
+- **Outside density** — `parameters.outside_density` states the medium above the free
+  surface per phase, water over the plates and air over the continent, and the case
+  states that field as `RaFS` or `delta_rho_fs` rather than one number for the whole
+  surface, which the approximation already reads as a coefficient of the boundary
+  integrals (`demos/multi_material/free_surface` does the same). The contrast is
+  therefore `Ra * BFS` along the boundary, 9.4e7 over the ocean and 1.3e8 over the
+  continent in the production scaling, and the coastline is where the crust's edge is,
+  blended over the interface thickness by `arithmetic`. Both branches are verified on a
+  480-cell mesh, the dimensionless top row reading the water value below the trench and
+  the air value above it, and the dimensional one reading 2 370 and 3 370 kg/m3. What
+  the change does not state is the water column's own surface, which the model never
+  had, and the drift correction of `auto_volume_multiplier` stays unweighted, so it
+  holds the plain mean of the deflection rather than the contrast-weighted one.
+- **Memory, the three runs** — `memory/{io,noio,notrim}` run the production case to 13.3,
+  14.8, and 15.5 Myr in 147, 164, and 179 steps before the hour ends, the adapted mesh
+  rising to 205k cells by step 64 and falling back to 172k by the last. Nothing grows:
+  after the collection the live heap is 0.43 ± 0.02 GB per 100k cells at every one of the
+  9, 10, and 11 remeshes, the collection itself reclaims no measurable byte, one retired
+  mesh is retained the same way each time (`MeshTopology <- FunctionSpaceData <-
+  FunctionSpace._shared_data <- method <- WithGeometry.entity_node_map`, holding one
+  coordinate field), and the file mappings stay at 2 628 over 553 paths. The footprint
+  follows the load rather than the run: 1.05 GB/rank before the trim at the remesh on
+  147k cells, 1.18 on 186k to 205k where it holds over five remeshes, 1.12 on 182k, that
+  is 0.71 GB per 100k cells at 147k, 0.53 at 205k, and 0.61 back at 182k. The writing is
+  not the cause, `io` sitting within 2 to 3 % of `noio` at matched cells and 4 s/step
+  slower for it, and the per-step trim is worth 0.10 to 0.16 GB/rank at the mean, `notrim`
+  stating 0.10 GB above the other two within a block while the 2.01 GB/rank high-water
+  mark and the step time stand unmoved. What stays monotone is the page tables, +68 to 84
+  MB at the heaviest over the 9 to 11 remeshes (median 7 to 8.5 MB each, 16 MB at the
+  second and 6 to 7 later), alike in all three variants and so stated by neither the trim
+  nor the writing: the mapping count grows 67 to 84 per step, 7 221 to 19 242, and each
+  region newly touched leaves a table behind, which puts `vm.max_map_count` of 65 530 some
+  550 to 700 steps on, the one limit a 50 Myr run approaches. The adaptive mesh is not
+  reproducible, the three runs starting at 147k, 142k, and 144k cells from the same
+  target, so the variants are read at matched cell counts rather than matched steps.
 - **MUMPS segmentation fault** — a run died at 34.21 Myr with exit status 139, no PETSc
   error, no NaN, and no divergence. The 11 GB core put the fault in `ompi_comm_invalid`
   under `MPI_Comm_size`, reached from MKL ScaLAPACK inside a MUMPS root factorisation.
