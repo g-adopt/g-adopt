@@ -216,11 +216,11 @@ eta_bounds = {"minimum": 1e18, "maximum": 1e25}
 # criterion never reaches, while yielding, wherever it happens, reads the law of the
 # phase that yields
 plastic_deformation_params = {
-    "mantle": {"surf_strength": 2e6, "max_strength": 1e10, "friction_coeff": 0.3},
-    "weak layer": {"surf_strength": 2e6, "max_strength": 1e10, "friction_coeff": 0.015},
-    "upper crust": {"surf_strength": 2e7, "max_strength": 1e10, "friction_coeff": 0.1},
-    "lower crust": {"surf_strength": 2e7, "max_strength": 1e10, "friction_coeff": 0.1},
-    "lithosphere": {"surf_strength": 2e6, "max_strength": 1e10, "friction_coeff": 0.15},
+    "mantle": {"surf_strength": 2e6, "max_strength": 1e10, "friction_coeff": 0.2},
+    "weak layer": {"surf_strength": 2e6, "max_strength": 1e10, "friction_coeff": 0.01},
+    "upper crust": {"surf_strength": 2e7, "max_strength": 1e10, "friction_coeff": 0.3},
+    "lower crust": {"surf_strength": 2e7, "max_strength": 1e10, "friction_coeff": 0.3},
+    "lithosphere": {"surf_strength": 2e6, "max_strength": 1e10, "friction_coeff": 0.3},
 }
 viscous_creep_params = {
     "upper": {
